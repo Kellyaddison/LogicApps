@@ -625,7 +625,7 @@
       "value": "<credential reset trigger URL, containing {userId} - enter in the portal only>"
     },
     "workerUrl": {
-      "value": "https://api.gdostem.com.au/<data-api-path>"
+      "value": "https://api.gdostem.com.au/data"
     },
     "workerKey": {
       "value": "<shared secret - enter in the portal only, never commit>"

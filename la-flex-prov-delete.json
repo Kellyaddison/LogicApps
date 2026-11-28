@@ -779,7 +779,7 @@
   },
   "parameters": {
     "workerUrl": {
-      "value": "https://api.gdostem.com.au/<data-api-path>"
+      "value": "https://api.gdostem.com.au/data"
     },
     "workerKey": {
       "value": "<shared secret - enter in the portal only, never commit>"

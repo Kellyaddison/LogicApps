@@ -210,10 +210,84 @@
           ]
         },
         "actions": {
+          "Queue_failure_prepare": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "cohortId": "@{triggerOutputs()?['relativePathParameters']?['cohortId']}",
+                "step": "getParticipants",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {},
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Audit_failure_prepare": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-activate",
+                "action": "cohort.activate",
+                "target": "@{triggerOutputs()?['relativePathParameters']?['cohortId']}",
+                "result": "failed",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Queue_failure_prepare": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
           "Return_502": {
             "type": "Response",
             "kind": "Http",
-            "runAfter": {},
+            "runAfter": {
+              "Audit_failure_prepare": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
             "inputs": {
               "statusCode": 502,
               "headers": {

@@ -285,14 +285,26 @@
               "where": "@and(or(equals(item()?['status'], 'created'), equals(item()?['status'], 'active')), contains(body('Tenant_ids'), item()?['m365UserId']), not(contains(variables('groupMemberIds'), item()?['m365UserId'])))"
             }
           },
-          "Total_mismatches": {
-            "type": "Compose",
+          "Active_but_blocked": {
+            "type": "Query",
             "runAfter": {
               "No_cohort_group": [
                 "Succeeded"
               ]
             },
-            "inputs": "@add(add(add(add(length(body('No_record')), length(body('Missing_account'))), length(body('Not_deleted'))), length(body('Sign_in_open'))), length(body('No_cohort_group')))"
+            "inputs": {
+              "from": "@body('Records')",
+              "where": "@and(equals(item()?['status'], 'active'), contains(body('Tenant_ids'), item()?['m365UserId']), not(contains(body('Enabled_ids'), item()?['m365UserId'])))"
+            }
+          },
+          "Total_mismatches": {
+            "type": "Compose",
+            "runAfter": {
+              "Active_but_blocked": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@add(add(add(add(add(length(body('No_record')), length(body('Missing_account'))), length(body('Not_deleted'))), length(body('Sign_in_open'))), length(body('No_cohort_group'))), length(body('Active_but_blocked')))"
           },
           "Send_report": {
             "type": "Http",
@@ -316,7 +328,8 @@
                 "recordsWithoutAccount": "@body('Missing_account')",
                 "deletedButStillPresent": "@body('Not_deleted')",
                 "signInOpenWhenItShouldNotBe": "@body('Sign_in_open')",
-                "notInCohortGroup": "@body('No_cohort_group')"
+                "notInCohortGroup": "@body('No_cohort_group')",
+                "activeButSignInBlocked": "@body('Active_but_blocked')"
               }
             },
             "runAfter": {
@@ -445,6 +458,44 @@
               }
             }
           },
+          "Audit_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-reconcile",
+                "action": "reconcile",
+                "target": "all",
+                "result": "failed",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Queue_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
           "Mark_run_failed": {
             "type": "Terminate",
             "inputs": {
@@ -455,7 +506,7 @@
               }
             },
             "runAfter": {
-              "Queue_failure": [
+              "Audit_failure": [
                 "Succeeded",
                 "Failed",
                 "TimedOut"

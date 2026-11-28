@@ -13,8 +13,7 @@
             "required": [
               "participantId",
               "flexName",
-              "cohortId",
-              "ageBand"
+              "cohortId"
             ],
             "properties": {
               "participantId": {
@@ -379,7 +378,7 @@
                 "Succeeded"
               ]
             },
-            "inputs": "@concat(toLower(triggerBody()?['flexName']), '.', string(rand(1000, 10000)))"
+            "inputs": "@concat(toLower(triggerBody()?['flexName']), '.', string(rand(100000, 1000000)))"
           },
           "UPN": {
             "type": "Compose",
@@ -972,10 +971,6 @@
     },
     "outputs": {},
     "parameters": {
-      "$connections": {
-        "type": "Object",
-        "defaultValue": {}
-      },
       "workerUrl": {
         "type": "String"
       },
@@ -1000,10 +995,6 @@
     }
   },
   "parameters": {
-    "$connections": {
-      "type": "Object",
-      "value": {}
-    },
     "workerUrl": {
       "value": "https://api.gdostem.com.au/<data-api-path>"
     },

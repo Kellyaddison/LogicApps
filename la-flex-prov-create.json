@@ -1,0 +1,1031 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "triggers": {
+      "manual": {
+        "type": "Request",
+        "kind": "Http",
+        "inputs": {
+          "method": "POST",
+          "schema": {
+            "type": "object",
+            "required": [
+              "participantId",
+              "flexName",
+              "cohortId",
+              "ageBand"
+            ],
+            "properties": {
+              "participantId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "flexName": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 30
+              },
+              "cohortId": {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 10
+              },
+              "ageBand": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "operationOptions": "EnableSchemaValidation",
+        "runtimeConfiguration": {
+          "secureData": {
+            "properties": [
+              "outputs"
+            ]
+          }
+        }
+      }
+    },
+    "actions": {
+      "Check_shared_key": {
+        "type": "If",
+        "expression": {
+          "and": [
+            {
+              "equals": [
+                "@equals(triggerOutputs()?['headers']?['x-flex-key'], parameters('workerKey'))",
+                false
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_401": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 401,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "Unauthorised",
+                  "message": "Missing or invalid key",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_unauthorised": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_401": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {}
+      },
+      "Bad_Flex_name_characters": {
+        "type": "Query",
+        "runAfter": {
+          "Check_shared_key": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "from": "@range(0, length(triggerBody()?['flexName']))",
+          "where": "@not(contains('abcdefghijklmnopqrstuvwxyz', toLower(substring(triggerBody()?['flexName'], item(), 1))))"
+        }
+      },
+      "Bad_participant_id_characters": {
+        "type": "Query",
+        "runAfter": {
+          "Bad_Flex_name_characters": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "from": "@range(0, length(triggerBody()?['participantId']))",
+          "where": "@not(contains('abcdefghijklmnopqrstuvwxyz0123456789_-', toLower(substring(triggerBody()?['participantId'], item(), 1))))"
+        }
+      },
+      "If_input_invalid": {
+        "type": "If",
+        "expression": {
+          "or": [
+            {
+              "greater": [
+                "@length(body('Bad_Flex_name_characters'))",
+                0
+              ]
+            },
+            {
+              "greater": [
+                "@length(body('Bad_participant_id_characters'))",
+                0
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_invalid_input": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 400,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "InvalidInput",
+                  "message": "flexName or participantId has characters that are not allowed",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_invalid_input": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_invalid_input": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Bad_participant_id_characters": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Create_account": {
+        "type": "Scope",
+        "actions": {
+          "Look_up_participant": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "@{parameters('workerUrl')}/participants/@{triggerBody()?['participantId']}",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              }
+            },
+            "runAfter": {},
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "If_account_exists": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@empty(body('Look_up_participant')?['m365UserId'])",
+                    false
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Return_existing": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {},
+                "inputs": {
+                  "statusCode": 200,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "userId": "@body('Look_up_participant')?['m365UserId']",
+                    "upn": "@body('Look_up_participant')?['upn']",
+                    "status": "@body('Look_up_participant')?['status']"
+                  }
+                }
+              },
+              "Stop_existing": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Succeeded"
+                },
+                "runAfter": {
+                  "Return_existing": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "Look_up_participant": [
+                "Succeeded"
+              ]
+            }
+          },
+          "If_cohort_unknown": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@empty(parameters('cohortGroupIds')?[triggerBody()?['cohortId']])",
+                    true
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Return_unknown_cohort": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {},
+                "inputs": {
+                  "statusCode": 400,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "error": {
+                      "code": "UnknownCohort",
+                      "message": "No group is configured for this cohortId",
+                      "correlationId": "@{workflow()?['run']?['name']}"
+                    }
+                  }
+                }
+              },
+              "Stop_unknown_cohort": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Cancelled"
+                },
+                "runAfter": {
+                  "Return_unknown_cohort": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "If_account_exists": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Check_Flex_name": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "https://graph.microsoft.com/v1.0/users",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              },
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "queries": {
+                "$filter": "displayName eq '@{triggerBody()?['flexName']}'",
+                "$select": "id"
+              }
+            },
+            "runAfter": {
+              "If_cohort_unknown": [
+                "Succeeded"
+              ]
+            }
+          },
+          "If_name_taken": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "greater": [
+                    "@length(body('Check_Flex_name')?['value'])",
+                    0
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Return_name_taken": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {},
+                "inputs": {
+                  "statusCode": 409,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "error": {
+                      "code": "FlexNameTaken",
+                      "message": "That Flex name is already in use",
+                      "correlationId": "@{workflow()?['run']?['name']}"
+                    }
+                  }
+                }
+              },
+              "Stop_name_taken": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Cancelled"
+                },
+                "runAfter": {
+                  "Return_name_taken": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "Check_Flex_name": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Mail_nickname": {
+            "type": "Compose",
+            "runAfter": {
+              "If_name_taken": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@concat(toLower(triggerBody()?['flexName']), '.', string(rand(1000, 10000)))"
+          },
+          "UPN": {
+            "type": "Compose",
+            "runAfter": {
+              "Mail_nickname": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@concat(outputs('Mail_nickname'), '@', parameters('upnDomain'))"
+          },
+          "Create_user": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "https://graph.microsoft.com/v1.0/users",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              },
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "accountEnabled": false,
+                "displayName": "@triggerBody()?['flexName']",
+                "mailNickname": "@outputs('Mail_nickname')",
+                "userPrincipalName": "@outputs('UPN')",
+                "usageLocation": "AU",
+                "ageGroup": "Minor",
+                "consentProvidedForMinor": "Granted",
+                "companyName": "Flex Series",
+                "passwordProfile": {
+                  "forceChangePasswordNextSignIn": false,
+                  "password": "@concat('Fx9!', guid())"
+                }
+              }
+            },
+            "runAfter": {
+              "UPN": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Save_participant": {
+            "type": "Http",
+            "inputs": {
+              "method": "PATCH",
+              "uri": "@{parameters('workerUrl')}/participants/@{triggerBody()?['participantId']}",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "m365UserId": "@{body('Create_user')?['id']}",
+                "upn": "@outputs('UPN')",
+                "status": "creating"
+              }
+            },
+            "runAfter": {
+              "Create_user": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Until_in_AU": {
+            "type": "Until",
+            "runAfter": {
+              "Save_participant": [
+                "Succeeded"
+              ]
+            },
+            "expression": "@equals(outputs('Add_to_AU')?['statusCode'], 204)",
+            "limit": {
+              "count": 6,
+              "timeout": "PT1M"
+            },
+            "actions": {
+              "Pause_AU": {
+                "type": "Wait",
+                "inputs": {
+                  "interval": {
+                    "count": 5,
+                    "unit": "Second"
+                  }
+                },
+                "runAfter": {}
+              },
+              "Add_to_AU": {
+                "type": "Http",
+                "inputs": {
+                  "method": "POST",
+                  "uri": "https://graph.microsoft.com/v1.0/directory/administrativeUnits/@{parameters('auId')}/members/$ref",
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "audience": "https://graph.microsoft.com"
+                  },
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 4,
+                    "interval": "PT5S",
+                    "maximumInterval": "PT20S"
+                  },
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "@@odata.id": "https://graph.microsoft.com/v1.0/directoryObjects/@{body('Create_user')?['id']}"
+                  }
+                },
+                "runAfter": {
+                  "Pause_AU": [
+                    "Succeeded"
+                  ]
+                }
+              },
+              "Continue_AU": {
+                "type": "Compose",
+                "inputs": "attempted",
+                "runAfter": {
+                  "Add_to_AU": [
+                    "Succeeded",
+                    "Failed"
+                  ]
+                }
+              }
+            }
+          },
+          "Check_AU": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@equals(outputs('Add_to_AU')?['statusCode'], 204)",
+                    false
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Fail_AU": {
+                "type": "Compose",
+                "inputs": "@div(1, 0)",
+                "runAfter": {}
+              }
+            },
+            "runAfter": {
+              "Until_in_AU": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          },
+          "Until_in_cohort_group": {
+            "type": "Until",
+            "runAfter": {
+              "Check_AU": [
+                "Succeeded"
+              ]
+            },
+            "expression": "@equals(outputs('Add_to_cohort_group')?['statusCode'], 204)",
+            "limit": {
+              "count": 6,
+              "timeout": "PT1M"
+            },
+            "actions": {
+              "Pause_cohort_group": {
+                "type": "Wait",
+                "inputs": {
+                  "interval": {
+                    "count": 5,
+                    "unit": "Second"
+                  }
+                },
+                "runAfter": {}
+              },
+              "Add_to_cohort_group": {
+                "type": "Http",
+                "inputs": {
+                  "method": "POST",
+                  "uri": "https://graph.microsoft.com/v1.0/groups/@{parameters('cohortGroupIds')?[triggerBody()?['cohortId']]}/members/$ref",
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "audience": "https://graph.microsoft.com"
+                  },
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 4,
+                    "interval": "PT5S",
+                    "maximumInterval": "PT20S"
+                  },
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "@@odata.id": "https://graph.microsoft.com/v1.0/directoryObjects/@{body('Create_user')?['id']}"
+                  }
+                },
+                "runAfter": {
+                  "Pause_cohort_group": [
+                    "Succeeded"
+                  ]
+                }
+              },
+              "Continue_cohort_group": {
+                "type": "Compose",
+                "inputs": "attempted",
+                "runAfter": {
+                  "Add_to_cohort_group": [
+                    "Succeeded",
+                    "Failed"
+                  ]
+                }
+              }
+            }
+          },
+          "Check_cohort_group": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@equals(outputs('Add_to_cohort_group')?['statusCode'], 204)",
+                    false
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Fail_cohort_group": {
+                "type": "Compose",
+                "inputs": "@div(1, 0)",
+                "runAfter": {}
+              }
+            },
+            "runAfter": {
+              "Until_in_cohort_group": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          },
+          "Until_in_policy_group": {
+            "type": "Until",
+            "runAfter": {
+              "Check_cohort_group": [
+                "Succeeded"
+              ]
+            },
+            "expression": "@equals(outputs('Add_to_policy_group')?['statusCode'], 204)",
+            "limit": {
+              "count": 6,
+              "timeout": "PT1M"
+            },
+            "actions": {
+              "Pause_policy_group": {
+                "type": "Wait",
+                "inputs": {
+                  "interval": {
+                    "count": 5,
+                    "unit": "Second"
+                  }
+                },
+                "runAfter": {}
+              },
+              "Add_to_policy_group": {
+                "type": "Http",
+                "inputs": {
+                  "method": "POST",
+                  "uri": "https://graph.microsoft.com/v1.0/groups/@{parameters('policyGroupId')}/members/$ref",
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "audience": "https://graph.microsoft.com"
+                  },
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 4,
+                    "interval": "PT5S",
+                    "maximumInterval": "PT20S"
+                  },
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "@@odata.id": "https://graph.microsoft.com/v1.0/directoryObjects/@{body('Create_user')?['id']}"
+                  }
+                },
+                "runAfter": {
+                  "Pause_policy_group": [
+                    "Succeeded"
+                  ]
+                }
+              },
+              "Continue_policy_group": {
+                "type": "Compose",
+                "inputs": "attempted",
+                "runAfter": {
+                  "Add_to_policy_group": [
+                    "Succeeded",
+                    "Failed"
+                  ]
+                }
+              }
+            }
+          },
+          "Check_policy_group": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@equals(outputs('Add_to_policy_group')?['statusCode'], 204)",
+                    false
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Fail_policy_group": {
+                "type": "Compose",
+                "inputs": "@div(1, 0)",
+                "runAfter": {}
+              }
+            },
+            "runAfter": {
+              "Until_in_policy_group": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          },
+          "Mark_created": {
+            "type": "Http",
+            "inputs": {
+              "method": "PATCH",
+              "uri": "@{parameters('workerUrl')}/participants/@{triggerBody()?['participantId']}",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "status": "created"
+              }
+            },
+            "runAfter": {
+              "Check_policy_group": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Audit_created": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-create",
+                "action": "account.create",
+                "target": "@{triggerBody()?['participantId']}",
+                "result": "success",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Mark_created": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Return_created": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {
+              "Audit_created": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "statusCode": 201,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "userId": "@{body('Create_user')?['id']}",
+                "upn": "@outputs('UPN')",
+                "status": "created"
+              }
+            }
+          }
+        },
+        "runAfter": {
+          "If_input_invalid": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Handle_create_failure": {
+        "type": "Scope",
+        "actions": {
+          "Failed_steps_create": {
+            "type": "Query",
+            "runAfter": {},
+            "inputs": {
+              "from": "@result('Create_account')",
+              "where": "@or(equals(item()?['status'], 'Failed'), equals(item()?['status'], 'TimedOut'))"
+            }
+          },
+          "Queue_failure_create": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "participantId": "@{triggerBody()?['participantId']}",
+                "userId": "@{body('Create_user')?['id']}",
+                "step": "@{first(body('Failed_steps_create'))?['name']}",
+                "error": "@{coalesce(first(body('Failed_steps_create'))?['outputs']?['body']?['error']?['message'], first(body('Failed_steps_create'))?['error']?['message'], first(body('Failed_steps_create'))?['code'])}",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Failed_steps_create": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Audit_failure_create": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-create",
+                "action": "account.create",
+                "target": "@{triggerBody()?['participantId']}",
+                "result": "failed",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Queue_failure_create": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Return_502": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {
+              "Audit_failure_create": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "inputs": {
+              "statusCode": 502,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "ProvisioningFailed",
+                  "message": "Account creation failed after retries",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Mark_run_failed_create": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "ProvisioningFailed",
+                "message": "See the failure queue. Run @{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Return_502": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Create_account": [
+            "Failed",
+            "TimedOut"
+          ]
+        }
+      }
+    },
+    "outputs": {},
+    "parameters": {
+      "$connections": {
+        "type": "Object",
+        "defaultValue": {}
+      },
+      "workerUrl": {
+        "type": "String"
+      },
+      "workerKey": {
+        "type": "SecureString"
+      },
+      "upnDomain": {
+        "type": "String"
+      },
+      "auId": {
+        "type": "String"
+      },
+      "cohortGroupIds": {
+        "type": "Object"
+      },
+      "policyGroupId": {
+        "type": "String"
+      }
+    },
+    "metadata": {
+      "notes": {}
+    }
+  },
+  "parameters": {
+    "$connections": {
+      "type": "Object",
+      "value": {}
+    },
+    "workerUrl": {
+      "value": "https://api.gdostem.com.au/<data-api-path>"
+    },
+    "workerKey": {
+      "value": "<shared secret - enter in the portal only, never commit>"
+    },
+    "upnDomain": {
+      "value": "eurekaexplorers.onmicrosoft.com"
+    },
+    "auId": {
+      "value": "<Flex Students AU object id>"
+    },
+    "cohortGroupIds": {
+      "value": {
+        "2027-01-04": "<group id 2027-01-04>",
+        "2027-01-11": "<group id 2027-01-11>",
+        "2027-01-18": "<group id 2027-01-18>",
+        "2027-01-25": "<group id 2027-01-25>"
+      }
+    },
+    "policyGroupId": {
+      "value": "<Flex-Students-Policy group object id>"
+    }
+  }
+}

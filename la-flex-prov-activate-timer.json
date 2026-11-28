@@ -1,0 +1,166 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "triggers": {
+      "Thursday_9am_Brisbane": {
+        "type": "Recurrence",
+        "recurrence": {
+          "frequency": "Week",
+          "interval": 1,
+          "timeZone": "E. Australia Standard Time",
+          "startTime": "2026-12-31T00:00:00",
+          "schedule": {
+            "weekDays": [
+              "Thursday"
+            ],
+            "hours": [
+              "9"
+            ],
+            "minutes": [
+              0
+            ]
+          }
+        }
+      }
+    },
+    "actions": {
+      "Cohort_id": {
+        "type": "Compose",
+        "runAfter": {},
+        "inputs": "@addDays(convertTimeZone(utcNow(), 'UTC', 'E. Australia Standard Time', 'yyyy-MM-dd'), 4, 'yyyy-MM-dd')"
+      },
+      "If_cohort_due": {
+        "type": "If",
+        "expression": {
+          "and": [
+            {
+              "equals": [
+                "@contains(parameters('cohortIds'), outputs('Cohort_id'))",
+                true
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Call_activate": {
+            "type": "Http",
+            "runAfter": {},
+            "inputs": {
+              "method": "POST",
+              "uri": "@replace(parameters('activateUrl'), '{cohortId}', outputs('Cohort_id'))",
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')"
+              },
+              "retryPolicy": {
+                "type": "none"
+              }
+            },
+            "operationOptions": "DisableAsyncPattern",
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Queue_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "cohortId": "@outputs('Cohort_id')",
+                "step": "timer.activateCohort",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Call_activate": [
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Mark_run_failed": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "ProvisioningFailed",
+                "message": "Activation did not start. Run @{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Queue_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Cohort_id": [
+            "Succeeded"
+          ]
+        }
+      }
+    },
+    "outputs": {},
+    "parameters": {
+      "workerUrl": {
+        "type": "String"
+      },
+      "workerKey": {
+        "type": "SecureString"
+      },
+      "activateUrl": {
+        "type": "SecureString"
+      },
+      "cohortIds": {
+        "type": "Array"
+      }
+    },
+    "metadata": {
+      "notes": {}
+    }
+  },
+  "parameters": {
+    "workerUrl": {
+      "value": "https://api.gdostem.com.au/<data-api-path>"
+    },
+    "workerKey": {
+      "value": "<shared secret - enter in the portal only, never commit>"
+    },
+    "activateUrl": {
+      "value": "<activate trigger URL, containing {cohortId} - enter in the portal only>"
+    },
+    "cohortIds": {
+      "value": [
+        "2027-01-04",
+        "2027-01-11",
+        "2027-01-18",
+        "2027-01-25"
+      ]
+    }
+  }
+}

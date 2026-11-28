@@ -1,0 +1,512 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "triggers": {
+      "manual": {
+        "type": "Request",
+        "kind": "Http",
+        "inputs": {
+          "method": "POST",
+          "relativePath": "{userId}"
+        },
+        "runtimeConfiguration": {
+          "secureData": {
+            "properties": [
+              "outputs"
+            ]
+          }
+        }
+      }
+    },
+    "actions": {
+      "Check_shared_key": {
+        "type": "If",
+        "expression": {
+          "and": [
+            {
+              "equals": [
+                "@equals(triggerOutputs()?['headers']?['x-flex-key'], parameters('workerKey'))",
+                false
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_Unauthorised": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 401,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "Unauthorised",
+                  "message": "Missing or invalid key",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_Unauthorised": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_Unauthorised": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {}
+      },
+      "Bad_user_id_characters": {
+        "type": "Query",
+        "runAfter": {
+          "Check_shared_key": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "from": "@range(0, length(triggerOutputs()?['relativePathParameters']?['userId']))",
+          "where": "@not(contains('0123456789abcdef-', toLower(substring(triggerOutputs()?['relativePathParameters']?['userId'], item(), 1))))"
+        }
+      },
+      "If_user_id_invalid": {
+        "type": "If",
+        "expression": {
+          "or": [
+            {
+              "greater": [
+                "@length(body('Bad_user_id_characters'))",
+                0
+              ]
+            },
+            {
+              "equals": [
+                "@equals(length(triggerOutputs()?['relativePathParameters']?['userId']), 36)",
+                false
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_InvalidUserId": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 400,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "InvalidUserId",
+                  "message": "userId is not valid",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_InvalidUserId": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_InvalidUserId": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Bad_user_id_characters": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Suspend_account": {
+        "type": "Scope",
+        "actions": {
+          "Get_user": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "https://graph.microsoft.com/v1.0/users/@{triggerOutputs()?['relativePathParameters']?['userId']}",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              },
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "queries": {
+                "$select": "id,companyName"
+              }
+            },
+            "runAfter": {}
+          },
+          "If_not_a_Flex_account": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@equals(body('Get_user')?['companyName'], 'Flex Series')",
+                    false
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Return_NotAFlexAccount": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {},
+                "inputs": {
+                  "statusCode": 403,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "error": {
+                      "code": "NotAFlexAccount",
+                      "message": "This account is not a Flex student",
+                      "correlationId": "@{workflow()?['run']?['name']}"
+                    }
+                  }
+                }
+              },
+              "Stop_NotAFlexAccount": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Cancelled"
+                },
+                "runAfter": {
+                  "Return_NotAFlexAccount": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "Get_user": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Block_sign_in": {
+            "type": "Http",
+            "inputs": {
+              "method": "PATCH",
+              "uri": "https://graph.microsoft.com/v1.0/users/@{triggerOutputs()?['relativePathParameters']?['userId']}",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              },
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "accountEnabled": false
+              }
+            },
+            "runAfter": {
+              "If_not_a_Flex_account": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Revoke_sessions": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "https://graph.microsoft.com/v1.0/users/@{triggerOutputs()?['relativePathParameters']?['userId']}/revokeSignInSessions",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              },
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              }
+            },
+            "runAfter": {
+              "Block_sign_in": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Delete_on": {
+            "type": "Compose",
+            "runAfter": {
+              "Revoke_sessions": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@addDays(utcNow(), 7, 'yyyy-MM-dd')"
+          },
+          "Save_status": {
+            "type": "Http",
+            "inputs": {
+              "method": "PATCH",
+              "uri": "@{parameters('workerUrl')}/participants/by-user/@{triggerOutputs()?['relativePathParameters']?['userId']}",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "status": "suspended",
+                "deleteOn": "@outputs('Delete_on')"
+              }
+            },
+            "runAfter": {
+              "Delete_on": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Audit_suspended": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-suspend",
+                "action": "account.suspend",
+                "target": "@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                "result": "success",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Save_status": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Return_suspended": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {
+              "Audit_suspended": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "statusCode": 200,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "status": "suspended"
+              }
+            }
+          }
+        },
+        "runAfter": {
+          "If_user_id_invalid": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Handle_failure": {
+        "type": "Scope",
+        "actions": {
+          "Failed_step": {
+            "type": "Compose",
+            "inputs": "@if(equals(actions('Get_user')?['status'], 'Failed'), 'getUser', if(equals(actions('Block_sign_in')?['status'], 'Failed'), 'blockSignIn', if(equals(actions('Revoke_sessions')?['status'], 'Failed'), 'revokeSessions', if(equals(actions('Save_status')?['status'], 'Failed'), 'saveStatus', 'auditOrTimeout'))))",
+            "runAfter": {}
+          },
+          "Queue_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "userId": "@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                "step": "@outputs('Failed_step')",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Failed_step": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Audit_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-suspend",
+                "action": "account.suspend",
+                "target": "@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                "result": "failed",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Queue_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Return_502": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {
+              "Audit_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "inputs": {
+              "statusCode": 502,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "SuspendFailed",
+                  "message": "Suspend failed after retries",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Mark_run_failed": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "ProvisioningFailed",
+                "message": "Suspend failed. Run @{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Return_502": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Suspend_account": [
+            "Failed",
+            "TimedOut"
+          ]
+        }
+      }
+    },
+    "outputs": {},
+    "parameters": {
+      "workerUrl": {
+        "type": "String"
+      },
+      "workerKey": {
+        "type": "SecureString"
+      }
+    },
+    "metadata": {
+      "notes": {}
+    }
+  },
+  "parameters": {
+    "workerUrl": {
+      "value": "https://api.gdostem.com.au/<data-api-path>"
+    },
+    "workerKey": {
+      "value": "<shared secret - enter in the portal only, never commit>"
+    }
+  }
+}

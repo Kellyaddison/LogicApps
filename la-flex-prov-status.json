@@ -1,0 +1,526 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "triggers": {
+      "manual": {
+        "type": "Request",
+        "kind": "Http",
+        "inputs": {
+          "method": "GET",
+          "relativePath": "{participantId}"
+        },
+        "runtimeConfiguration": {
+          "secureData": {
+            "properties": [
+              "outputs"
+            ]
+          }
+        }
+      }
+    },
+    "actions": {
+      "Check_shared_key": {
+        "type": "If",
+        "expression": {
+          "and": [
+            {
+              "equals": [
+                "@equals(triggerOutputs()?['headers']?['x-flex-key'], parameters('workerKey'))",
+                false
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_Unauthorised": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 401,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "Unauthorised",
+                  "message": "Missing or invalid key",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_Unauthorised": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_Unauthorised": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {}
+      },
+      "Bad_participant_id_characters": {
+        "type": "Query",
+        "runAfter": {
+          "Check_shared_key": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "from": "@range(0, length(triggerOutputs()?['relativePathParameters']?['participantId']))",
+          "where": "@not(contains('abcdefghijklmnopqrstuvwxyz0123456789_-', toLower(substring(triggerOutputs()?['relativePathParameters']?['participantId'], item(), 1))))"
+        }
+      },
+      "If_participant_id_invalid": {
+        "type": "If",
+        "expression": {
+          "or": [
+            {
+              "greater": [
+                "@length(body('Bad_participant_id_characters'))",
+                0
+              ]
+            },
+            {
+              "greater": [
+                "@length(triggerOutputs()?['relativePathParameters']?['participantId'])",
+                64
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_InvalidParticipantId": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 400,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "InvalidParticipantId",
+                  "message": "participantId is not valid",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_InvalidParticipantId": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_InvalidParticipantId": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Bad_participant_id_characters": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Read_status": {
+        "type": "Scope",
+        "actions": {
+          "Get_participant": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "@{parameters('workerUrl')}/participants/@{triggerOutputs()?['relativePathParameters']?['participantId']}",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              }
+            },
+            "runAfter": {},
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "If_unknown_participant": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@equals(outputs('Get_participant')?['statusCode'], 404)",
+                    true
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Return_UnknownParticipant": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {},
+                "inputs": {
+                  "statusCode": 404,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "error": {
+                      "code": "UnknownParticipant",
+                      "message": "No participant with this id",
+                      "correlationId": "@{workflow()?['run']?['name']}"
+                    }
+                  }
+                }
+              },
+              "Stop_UnknownParticipant": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Cancelled"
+                },
+                "runAfter": {
+                  "Return_UnknownParticipant": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "Get_participant": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          },
+          "If_lookup_failed": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@equals(outputs('Get_participant')?['statusCode'], 200)",
+                    false
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Fail_lookup": {
+                "type": "Compose",
+                "inputs": "@div(1, 0)",
+                "runAfter": {}
+              }
+            },
+            "runAfter": {
+              "If_unknown_participant": [
+                "Succeeded"
+              ]
+            }
+          },
+          "If_no_account_yet": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@empty(body('Get_participant')?['m365UserId'])",
+                    true
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Return_NoAccount": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {},
+                "inputs": {
+                  "statusCode": 404,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "error": {
+                      "code": "NoAccount",
+                      "message": "No account has been created for this participant",
+                      "correlationId": "@{workflow()?['run']?['name']}"
+                    }
+                  }
+                }
+              },
+              "Stop_NoAccount": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Cancelled"
+                },
+                "runAfter": {
+                  "Return_NoAccount": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "If_lookup_failed": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Get_user": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "https://graph.microsoft.com/v1.0/users/@{body('Get_participant')?['m365UserId']}",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              },
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "queries": {
+                "$select": "id,companyName,accountEnabled"
+              }
+            },
+            "runAfter": {
+              "If_no_account_yet": [
+                "Succeeded"
+              ]
+            }
+          },
+          "If_account_found": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@equals(outputs('Get_user')?['statusCode'], 200)",
+                    true
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "If_not_a_Flex_account": {
+                "type": "If",
+                "expression": {
+                  "and": [
+                    {
+                      "equals": [
+                        "@equals(body('Get_user')?['companyName'], 'Flex Series')",
+                        false
+                      ]
+                    }
+                  ]
+                },
+                "actions": {
+                  "Return_NotAFlexAccount": {
+                    "type": "Response",
+                    "kind": "Http",
+                    "runAfter": {},
+                    "inputs": {
+                      "statusCode": 403,
+                      "headers": {
+                        "Content-Type": "application/json"
+                      },
+                      "body": {
+                        "error": {
+                          "code": "NotAFlexAccount",
+                          "message": "This account is not a Flex student",
+                          "correlationId": "@{workflow()?['run']?['name']}"
+                        }
+                      }
+                    }
+                  },
+                  "Stop_NotAFlexAccount": {
+                    "type": "Terminate",
+                    "inputs": {
+                      "runStatus": "Cancelled"
+                    },
+                    "runAfter": {
+                      "Return_NotAFlexAccount": [
+                        "Succeeded"
+                      ]
+                    }
+                  }
+                },
+                "runAfter": {}
+              },
+              "Return_status": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {
+                  "If_not_a_Flex_account": [
+                    "Succeeded"
+                  ]
+                },
+                "inputs": {
+                  "statusCode": 200,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "participantId": "@{triggerOutputs()?['relativePathParameters']?['participantId']}",
+                    "userId": "@body('Get_participant')?['m365UserId']",
+                    "upn": "@body('Get_participant')?['upn']",
+                    "status": "@body('Get_participant')?['status']",
+                    "accountExists": true,
+                    "signInEnabled": "@body('Get_user')?['accountEnabled']"
+                  }
+                }
+              }
+            },
+            "runAfter": {
+              "Get_user": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "else": {
+              "actions": {
+                "If_account_missing": {
+                  "type": "If",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@equals(outputs('Get_user')?['statusCode'], 404)",
+                          true
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Return_status_missing": {
+                      "type": "Response",
+                      "kind": "Http",
+                      "runAfter": {},
+                      "inputs": {
+                        "statusCode": 200,
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": {
+                          "participantId": "@{triggerOutputs()?['relativePathParameters']?['participantId']}",
+                          "userId": "@body('Get_participant')?['m365UserId']",
+                          "upn": "@body('Get_participant')?['upn']",
+                          "status": "@body('Get_participant')?['status']",
+                          "accountExists": false,
+                          "signInEnabled": false
+                        }
+                      }
+                    }
+                  },
+                  "runAfter": {},
+                  "else": {
+                    "actions": {
+                      "Fail_user_lookup": {
+                        "type": "Compose",
+                        "inputs": "@div(1, 0)",
+                        "runAfter": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "runAfter": {
+          "If_participant_id_invalid": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Handle_failure": {
+        "type": "Scope",
+        "runAfter": {
+          "Read_status": [
+            "Failed",
+            "TimedOut"
+          ]
+        },
+        "actions": {
+          "Return_502": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 502,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "StatusFailed",
+                  "message": "The status could not be read",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Mark_run_failed": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "ProvisioningFailed",
+                "message": "Status failed. Run @{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Return_502": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "outputs": {},
+    "parameters": {
+      "workerUrl": {
+        "type": "String"
+      },
+      "workerKey": {
+        "type": "SecureString"
+      }
+    },
+    "metadata": {
+      "notes": {}
+    }
+  },
+  "parameters": {
+    "workerUrl": {
+      "value": "https://api.gdostem.com.au/<data-api-path>"
+    },
+    "workerKey": {
+      "value": "<shared secret - enter in the portal only, never commit>"
+    }
+  }
+}

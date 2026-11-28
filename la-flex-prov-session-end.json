@@ -1,0 +1,496 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "triggers": {
+      "Daily_6pm_Brisbane": {
+        "type": "Recurrence",
+        "recurrence": {
+          "frequency": "Day",
+          "interval": 1,
+          "timeZone": "E. Australia Standard Time",
+          "schedule": {
+            "hours": [
+              "18"
+            ],
+            "minutes": [
+              0
+            ]
+          }
+        }
+      }
+    },
+    "actions": {
+      "Init_suspendDone": {
+        "type": "InitializeVariable",
+        "runAfter": {},
+        "inputs": {
+          "variables": [
+            {
+              "name": "suspendDone",
+              "type": "array",
+              "value": []
+            }
+          ]
+        }
+      },
+      "Init_suspendFailed": {
+        "type": "InitializeVariable",
+        "runAfter": {
+          "Init_suspendDone": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "variables": [
+            {
+              "name": "suspendFailed",
+              "type": "array",
+              "value": []
+            }
+          ]
+        }
+      },
+      "Init_deleteDone": {
+        "type": "InitializeVariable",
+        "runAfter": {
+          "Init_suspendFailed": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "variables": [
+            {
+              "name": "deleteDone",
+              "type": "array",
+              "value": []
+            }
+          ]
+        }
+      },
+      "Init_deleteFailed": {
+        "type": "InitializeVariable",
+        "runAfter": {
+          "Init_deleteDone": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "variables": [
+            {
+              "name": "deleteFailed",
+              "type": "array",
+              "value": []
+            }
+          ]
+        }
+      },
+      "Today": {
+        "type": "Compose",
+        "runAfter": {
+          "Init_deleteFailed": [
+            "Succeeded"
+          ]
+        },
+        "inputs": "@convertTimeZone(utcNow(), 'UTC', 'E. Australia Standard Time', 'yyyy-MM-dd')"
+      },
+      "Get_due_accounts": {
+        "type": "Http",
+        "inputs": {
+          "method": "GET",
+          "uri": "@{parameters('workerUrl')}/sessions/due?date=@{outputs('Today')}",
+          "retryPolicy": {
+            "type": "exponential",
+            "count": 4,
+            "interval": "PT5S",
+            "maximumInterval": "PT20S"
+          },
+          "headers": {
+            "x-flex-key": "@parameters('workerKey')",
+            "Content-Type": "application/json"
+          }
+        },
+        "runAfter": {
+          "Today": [
+            "Succeeded"
+          ]
+        },
+        "runtimeConfiguration": {
+          "secureData": {
+            "properties": [
+              "inputs"
+            ]
+          }
+        }
+      },
+      "If_list_unavailable": {
+        "type": "Scope",
+        "runAfter": {
+          "Get_due_accounts": [
+            "Failed",
+            "TimedOut"
+          ]
+        },
+        "actions": {
+          "Queue_list_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "step": "sessionEnd.getDueAccounts",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {},
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Stop_no_list": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "ProvisioningFailed",
+                "message": "Could not get the due list. Run @{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Queue_list_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          }
+        }
+      },
+      "For_each_suspend": {
+        "type": "Foreach",
+        "foreach": "@coalesce(body('Get_due_accounts')?['suspend'], json('[]'))",
+        "runAfter": {
+          "Get_due_accounts": [
+            "Succeeded"
+          ]
+        },
+        "runtimeConfiguration": {
+          "concurrency": {
+            "repetitions": 4
+          }
+        },
+        "actions": {
+          "Call_suspend": {
+            "type": "Http",
+            "runAfter": {},
+            "inputs": {
+              "method": "POST",
+              "uri": "@replace(parameters('suspendUrl'), '{userId}', item()?['userId'])",
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')"
+              },
+              "retryPolicy": {
+                "type": "none"
+              }
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Count_suspend": {
+            "type": "AppendToArrayVariable",
+            "runAfter": {
+              "Call_suspend": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "name": "suspendDone",
+              "value": "@{item()?['userId']}"
+            }
+          },
+          "Queue_suspend_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "userId": "@{item()?['userId']}",
+                "step": "sessionEnd.suspend",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Call_suspend": [
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Record_suspend_failure": {
+            "type": "AppendToArrayVariable",
+            "runAfter": {
+              "Queue_suspend_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "inputs": {
+              "name": "suspendFailed",
+              "value": "@{item()?['userId']}"
+            }
+          }
+        }
+      },
+      "For_each_delete": {
+        "type": "Foreach",
+        "foreach": "@coalesce(body('Get_due_accounts')?['delete'], json('[]'))",
+        "runAfter": {
+          "For_each_suspend": [
+            "Succeeded",
+            "Failed",
+            "TimedOut"
+          ]
+        },
+        "runtimeConfiguration": {
+          "concurrency": {
+            "repetitions": 4
+          }
+        },
+        "actions": {
+          "Call_delete": {
+            "type": "Http",
+            "runAfter": {},
+            "inputs": {
+              "method": "DELETE",
+              "uri": "@replace(parameters('deleteUrl'), '{userId}', item()?['userId'])",
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')"
+              },
+              "retryPolicy": {
+                "type": "none"
+              }
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Count_delete": {
+            "type": "AppendToArrayVariable",
+            "runAfter": {
+              "Call_delete": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "name": "deleteDone",
+              "value": "@{item()?['userId']}"
+            }
+          },
+          "Queue_delete_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "userId": "@{item()?['userId']}",
+                "step": "sessionEnd.delete",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Call_delete": [
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Record_delete_failure": {
+            "type": "AppendToArrayVariable",
+            "runAfter": {
+              "Queue_delete_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "inputs": {
+              "name": "deleteFailed",
+              "value": "@{item()?['userId']}"
+            }
+          }
+        }
+      },
+      "Audit_summary": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "@{parameters('workerUrl')}/audit",
+          "retryPolicy": {
+            "type": "exponential",
+            "count": 4,
+            "interval": "PT5S",
+            "maximumInterval": "PT20S"
+          },
+          "headers": {
+            "x-flex-key": "@parameters('workerKey')",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "actor": "la-flex-prov-session-end",
+            "action": "session.end",
+            "target": "@outputs('Today')",
+            "correlationId": "@{workflow()?['run']?['name']}",
+            "result": "@{if(equals(add(length(variables('suspendFailed')), length(variables('deleteFailed'))), 0), 'success', 'failed')}",
+            "suspended": "@length(variables('suspendDone'))",
+            "deleted": "@length(variables('deleteDone'))",
+            "suspendFailed": "@variables('suspendFailed')",
+            "deleteFailed": "@variables('deleteFailed')"
+          }
+        },
+        "runAfter": {
+          "For_each_delete": [
+            "Succeeded",
+            "Failed",
+            "TimedOut"
+          ]
+        },
+        "runtimeConfiguration": {
+          "secureData": {
+            "properties": [
+              "inputs"
+            ]
+          }
+        }
+      },
+      "If_any_failures": {
+        "type": "If",
+        "expression": {
+          "or": [
+            {
+              "greater": [
+                "@length(variables('suspendFailed'))",
+                0
+              ]
+            },
+            {
+              "greater": [
+                "@length(variables('deleteFailed'))",
+                0
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Mark_run_failed": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "ProvisioningFailed",
+                "message": "Some accounts failed. Run @{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {}
+          }
+        },
+        "runAfter": {
+          "Audit_summary": [
+            "Succeeded",
+            "Failed",
+            "TimedOut"
+          ]
+        }
+      }
+    },
+    "outputs": {},
+    "parameters": {
+      "workerUrl": {
+        "type": "String"
+      },
+      "workerKey": {
+        "type": "SecureString"
+      },
+      "suspendUrl": {
+        "type": "SecureString"
+      },
+      "deleteUrl": {
+        "type": "SecureString"
+      }
+    },
+    "metadata": {
+      "notes": {}
+    }
+  },
+  "parameters": {
+    "workerUrl": {
+      "value": "https://api.gdostem.com.au/<data-api-path>"
+    },
+    "workerKey": {
+      "value": "<shared secret - enter in the portal only, never commit>"
+    },
+    "suspendUrl": {
+      "value": "<suspend trigger URL, containing {userId} - enter in the portal only>"
+    },
+    "deleteUrl": {
+      "value": "<delete trigger URL, containing {userId} - enter in the portal only>"
+    }
+  }
+}

@@ -1,0 +1,788 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "triggers": {
+      "manual": {
+        "type": "Request",
+        "kind": "Http",
+        "inputs": {
+          "method": "DELETE",
+          "relativePath": "{userId}"
+        },
+        "runtimeConfiguration": {
+          "secureData": {
+            "properties": [
+              "outputs"
+            ]
+          }
+        }
+      }
+    },
+    "actions": {
+      "Check_shared_key": {
+        "type": "If",
+        "expression": {
+          "and": [
+            {
+              "equals": [
+                "@equals(triggerOutputs()?['headers']?['x-flex-key'], parameters('workerKey'))",
+                false
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_Unauthorised": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 401,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "Unauthorised",
+                  "message": "Missing or invalid key",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_Unauthorised": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_Unauthorised": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {}
+      },
+      "Bad_user_id_characters": {
+        "type": "Query",
+        "runAfter": {
+          "Check_shared_key": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "from": "@range(0, length(triggerOutputs()?['relativePathParameters']?['userId']))",
+          "where": "@not(contains('0123456789abcdef-', toLower(substring(triggerOutputs()?['relativePathParameters']?['userId'], item(), 1))))"
+        }
+      },
+      "If_user_id_invalid": {
+        "type": "If",
+        "expression": {
+          "or": [
+            {
+              "greater": [
+                "@length(body('Bad_user_id_characters'))",
+                0
+              ]
+            },
+            {
+              "equals": [
+                "@equals(length(triggerOutputs()?['relativePathParameters']?['userId']), 36)",
+                false
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_InvalidUserId": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 400,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "InvalidUserId",
+                  "message": "userId is not valid",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_InvalidUserId": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_InvalidUserId": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Bad_user_id_characters": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Delete_account": {
+        "type": "Scope",
+        "actions": {
+          "Get_user": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "https://graph.microsoft.com/v1.0/users/@{triggerOutputs()?['relativePathParameters']?['userId']}",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              },
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "queries": {
+                "$select": "id,companyName,accountEnabled"
+              }
+            },
+            "runAfter": {}
+          },
+          "If_user_exists": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@equals(outputs('Get_user')?['statusCode'], 200)",
+                    true
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "If_not_a_Flex_account": {
+                "type": "If",
+                "expression": {
+                  "and": [
+                    {
+                      "equals": [
+                        "@equals(body('Get_user')?['companyName'], 'Flex Series')",
+                        false
+                      ]
+                    }
+                  ]
+                },
+                "actions": {
+                  "Return_NotAFlexAccount_live": {
+                    "type": "Response",
+                    "kind": "Http",
+                    "runAfter": {},
+                    "inputs": {
+                      "statusCode": 403,
+                      "headers": {
+                        "Content-Type": "application/json"
+                      },
+                      "body": {
+                        "error": {
+                          "code": "NotAFlexAccount",
+                          "message": "This account is not a Flex student",
+                          "correlationId": "@{workflow()?['run']?['name']}"
+                        }
+                      }
+                    }
+                  },
+                  "Stop_NotAFlexAccount_live": {
+                    "type": "Terminate",
+                    "inputs": {
+                      "runStatus": "Cancelled"
+                    },
+                    "runAfter": {
+                      "Return_NotAFlexAccount_live": [
+                        "Succeeded"
+                      ]
+                    }
+                  }
+                },
+                "runAfter": {}
+              },
+              "If_still_enabled": {
+                "type": "If",
+                "expression": {
+                  "and": [
+                    {
+                      "equals": [
+                        "@equals(body('Get_user')?['accountEnabled'], false)",
+                        false
+                      ]
+                    }
+                  ]
+                },
+                "actions": {
+                  "Return_NotSuspended": {
+                    "type": "Response",
+                    "kind": "Http",
+                    "runAfter": {},
+                    "inputs": {
+                      "statusCode": 409,
+                      "headers": {
+                        "Content-Type": "application/json"
+                      },
+                      "body": {
+                        "error": {
+                          "code": "NotSuspended",
+                          "message": "Suspend this account before deleting it",
+                          "correlationId": "@{workflow()?['run']?['name']}"
+                        }
+                      }
+                    }
+                  },
+                  "Stop_NotSuspended": {
+                    "type": "Terminate",
+                    "inputs": {
+                      "runStatus": "Cancelled"
+                    },
+                    "runAfter": {
+                      "Return_NotSuspended": [
+                        "Succeeded"
+                      ]
+                    }
+                  }
+                },
+                "runAfter": {
+                  "If_not_a_Flex_account": [
+                    "Succeeded"
+                  ]
+                }
+              },
+              "Delete_user": {
+                "type": "Http",
+                "inputs": {
+                  "method": "DELETE",
+                  "uri": "https://graph.microsoft.com/v1.0/users/@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "audience": "https://graph.microsoft.com"
+                  },
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 4,
+                    "interval": "PT5S",
+                    "maximumInterval": "PT20S"
+                  }
+                },
+                "runAfter": {
+                  "If_still_enabled": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "Get_user": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "else": {
+              "actions": {
+                "If_user_not_found": {
+                  "type": "If",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@equals(outputs('Get_user')?['statusCode'], 404)",
+                          true
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Get_deleted_user": {
+                      "type": "Http",
+                      "inputs": {
+                        "method": "GET",
+                        "uri": "https://graph.microsoft.com/v1.0/directory/deletedItems/@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://graph.microsoft.com"
+                        },
+                        "retryPolicy": {
+                          "type": "exponential",
+                          "count": 4,
+                          "interval": "PT5S",
+                          "maximumInterval": "PT20S"
+                        },
+                        "queries": {
+                          "$select": "id,companyName"
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "If_in_recycle_bin": {
+                      "type": "If",
+                      "expression": {
+                        "and": [
+                          {
+                            "equals": [
+                              "@equals(outputs('Get_deleted_user')?['statusCode'], 200)",
+                              true
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "If_binned_not_a_Flex_account": {
+                          "type": "If",
+                          "expression": {
+                            "and": [
+                              {
+                                "equals": [
+                                  "@equals(body('Get_deleted_user')?['companyName'], 'Flex Series')",
+                                  false
+                                ]
+                              }
+                            ]
+                          },
+                          "actions": {
+                            "Return_NotAFlexAccount_binned": {
+                              "type": "Response",
+                              "kind": "Http",
+                              "runAfter": {},
+                              "inputs": {
+                                "statusCode": 403,
+                                "headers": {
+                                  "Content-Type": "application/json"
+                                },
+                                "body": {
+                                  "error": {
+                                    "code": "NotAFlexAccount",
+                                    "message": "This account is not a Flex student",
+                                    "correlationId": "@{workflow()?['run']?['name']}"
+                                  }
+                                }
+                              }
+                            },
+                            "Stop_NotAFlexAccount_binned": {
+                              "type": "Terminate",
+                              "inputs": {
+                                "runStatus": "Cancelled"
+                              },
+                              "runAfter": {
+                                "Return_NotAFlexAccount_binned": [
+                                  "Succeeded"
+                                ]
+                              }
+                            }
+                          },
+                          "runAfter": {}
+                        }
+                      },
+                      "runAfter": {
+                        "Get_deleted_user": [
+                          "Succeeded",
+                          "Failed"
+                        ]
+                      },
+                      "else": {
+                        "actions": {
+                          "If_bin_lookup_error": {
+                            "type": "If",
+                            "runAfter": {},
+                            "expression": {
+                              "and": [
+                                {
+                                  "equals": [
+                                    "@equals(outputs('Get_deleted_user')?['statusCode'], 404)",
+                                    false
+                                  ]
+                                }
+                              ]
+                            },
+                            "actions": {
+                              "Fail_bin_lookup": {
+                                "type": "Compose",
+                                "inputs": "@div(1, 0)",
+                                "runAfter": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "runAfter": {},
+                  "else": {
+                    "actions": {
+                      "Fail_user_lookup": {
+                        "type": "Compose",
+                        "inputs": "@div(1, 0)",
+                        "runAfter": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "If_purge_needed": {
+            "type": "If",
+            "expression": {
+              "or": [
+                {
+                  "equals": [
+                    "@equals(outputs('Get_user')?['statusCode'], 200)",
+                    true
+                  ]
+                },
+                {
+                  "equals": [
+                    "@equals(actions('Get_deleted_user')?['outputs']?['statusCode'], 200)",
+                    true
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Until_purged": {
+                "type": "Until",
+                "runAfter": {},
+                "actions": {
+                  "Pause_before_purge": {
+                    "type": "Wait",
+                    "inputs": {
+                      "interval": {
+                        "count": 10,
+                        "unit": "Second"
+                      }
+                    },
+                    "runAfter": {}
+                  },
+                  "Purge_user": {
+                    "type": "Http",
+                    "inputs": {
+                      "method": "DELETE",
+                      "uri": "https://graph.microsoft.com/v1.0/directory/deletedItems/@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                      "authentication": {
+                        "type": "ManagedServiceIdentity",
+                        "audience": "https://graph.microsoft.com"
+                      },
+                      "retryPolicy": {
+                        "type": "exponential",
+                        "count": 4,
+                        "interval": "PT5S",
+                        "maximumInterval": "PT20S"
+                      }
+                    },
+                    "runAfter": {
+                      "Pause_before_purge": [
+                        "Succeeded"
+                      ]
+                    }
+                  },
+                  "Continue_purge": {
+                    "type": "Compose",
+                    "inputs": "attempted",
+                    "runAfter": {
+                      "Purge_user": [
+                        "Succeeded",
+                        "Failed"
+                      ]
+                    }
+                  }
+                },
+                "expression": "@equals(outputs('Purge_user')?['statusCode'], 204)",
+                "limit": {
+                  "count": 6,
+                  "timeout": "PT1M30S"
+                }
+              },
+              "Check_purge": {
+                "type": "If",
+                "expression": {
+                  "and": [
+                    {
+                      "equals": [
+                        "@equals(outputs('Purge_user')?['statusCode'], 204)",
+                        false
+                      ]
+                    }
+                  ]
+                },
+                "actions": {
+                  "Fail_purge": {
+                    "type": "Compose",
+                    "inputs": "@div(1, 0)",
+                    "runAfter": {}
+                  }
+                },
+                "runAfter": {
+                  "Until_purged": [
+                    "Succeeded",
+                    "Failed",
+                    "TimedOut"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "If_user_exists": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Save_status": {
+            "type": "Http",
+            "inputs": {
+              "method": "PATCH",
+              "uri": "@{parameters('workerUrl')}/participants/by-user/@{triggerOutputs()?['relativePathParameters']?['userId']}",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "status": "deleted"
+              }
+            },
+            "runAfter": {
+              "If_purge_needed": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Audit_deleted": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-delete",
+                "action": "account.delete",
+                "target": "@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                "result": "success",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Save_status": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Return_deleted": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {
+              "Audit_deleted": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "statusCode": 200,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "status": "deleted"
+              }
+            }
+          }
+        },
+        "runAfter": {
+          "If_user_id_invalid": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Handle_failure": {
+        "type": "Scope",
+        "actions": {
+          "Failed_step": {
+            "type": "Compose",
+            "inputs": "@if(equals(actions('Delete_user')?['status'], 'Failed'), 'deleteUser', if(equals(actions('Check_purge')?['status'], 'Failed'), 'purgeUser', if(equals(actions('Save_status')?['status'], 'Failed'), 'saveStatus', 'lookupAuditOrTimeout')))",
+            "runAfter": {}
+          },
+          "Queue_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "userId": "@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                "step": "@outputs('Failed_step')",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Failed_step": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Audit_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-delete",
+                "action": "account.delete",
+                "target": "@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                "result": "failed",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Queue_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Return_502": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {
+              "Audit_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "inputs": {
+              "statusCode": 502,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "DeleteFailed",
+                  "message": "Delete failed after retries",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Mark_run_failed": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "ProvisioningFailed",
+                "message": "Delete failed. Run @{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Return_502": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Delete_account": [
+            "Failed",
+            "TimedOut"
+          ]
+        }
+      }
+    },
+    "outputs": {},
+    "parameters": {
+      "workerUrl": {
+        "type": "String"
+      },
+      "workerKey": {
+        "type": "SecureString"
+      }
+    },
+    "metadata": {
+      "notes": {}
+    }
+  },
+  "parameters": {
+    "workerUrl": {
+      "value": "https://api.gdostem.com.au/<data-api-path>"
+    },
+    "workerKey": {
+      "value": "<shared secret - enter in the portal only, never commit>"
+    }
+  }
+}

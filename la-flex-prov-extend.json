@@ -1,0 +1,634 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "triggers": {
+      "manual": {
+        "type": "Request",
+        "kind": "Http",
+        "inputs": {
+          "method": "POST",
+          "relativePath": "{userId}",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "days": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "days"
+            ]
+          }
+        },
+        "operationOptions": "EnableSchemaValidation",
+        "runtimeConfiguration": {
+          "secureData": {
+            "properties": [
+              "outputs"
+            ]
+          }
+        }
+      }
+    },
+    "actions": {
+      "Check_shared_key": {
+        "type": "If",
+        "expression": {
+          "and": [
+            {
+              "equals": [
+                "@equals(triggerOutputs()?['headers']?['x-flex-key'], parameters('workerKey'))",
+                false
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_Unauthorised": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 401,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "Unauthorised",
+                  "message": "Missing or invalid key",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_Unauthorised": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_Unauthorised": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {}
+      },
+      "Bad_user_id_characters": {
+        "type": "Query",
+        "runAfter": {
+          "Check_shared_key": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "from": "@range(0, length(triggerOutputs()?['relativePathParameters']?['userId']))",
+          "where": "@not(contains('0123456789abcdef-', toLower(substring(triggerOutputs()?['relativePathParameters']?['userId'], item(), 1))))"
+        }
+      },
+      "If_user_id_invalid": {
+        "type": "If",
+        "expression": {
+          "or": [
+            {
+              "greater": [
+                "@length(body('Bad_user_id_characters'))",
+                0
+              ]
+            },
+            {
+              "equals": [
+                "@equals(length(triggerOutputs()?['relativePathParameters']?['userId']), 36)",
+                false
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_InvalidUserId": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 400,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "InvalidUserId",
+                  "message": "userId is not valid",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_InvalidUserId": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_InvalidUserId": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Bad_user_id_characters": [
+            "Succeeded"
+          ]
+        }
+      },
+      "If_days_invalid": {
+        "type": "If",
+        "expression": {
+          "or": [
+            {
+              "less": [
+                "@triggerBody()?['days']",
+                1
+              ]
+            },
+            {
+              "greater": [
+                "@triggerBody()?['days']",
+                3
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_InvalidDays": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 400,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "InvalidDays",
+                  "message": "days must be 1, 2 or 3",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_InvalidDays": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_InvalidDays": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "If_user_id_invalid": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Extend_account": {
+        "type": "Scope",
+        "actions": {
+          "Get_participant": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "@{parameters('workerUrl')}/participants/by-user/@{triggerOutputs()?['relativePathParameters']?['userId']}",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              }
+            },
+            "runAfter": {},
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "If_not_active": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@equals(body('Get_participant')?['status'], 'active')",
+                    false
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Return_NotActive": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {},
+                "inputs": {
+                  "statusCode": 409,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "error": {
+                      "code": "NotActive",
+                      "message": "Only an active account can be extended",
+                      "correlationId": "@{workflow()?['run']?['name']}"
+                    }
+                  }
+                }
+              },
+              "Stop_NotActive": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Cancelled"
+                },
+                "runAfter": {
+                  "Return_NotActive": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "Get_participant": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Total_days": {
+            "type": "Compose",
+            "runAfter": {
+              "If_not_active": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@add(coalesce(body('Get_participant')?['extendedDays'], 0), triggerBody()?['days'])"
+          },
+          "If_over_limit": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "greater": [
+                    "@outputs('Total_days')",
+                    3
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Return_ExtensionLimit": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {},
+                "inputs": {
+                  "statusCode": 409,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "error": {
+                      "code": "ExtensionLimit",
+                      "message": "An account can be extended by 3 days in total",
+                      "correlationId": "@{workflow()?['run']?['name']}"
+                    }
+                  }
+                }
+              },
+              "Stop_ExtensionLimit": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Cancelled"
+                },
+                "runAfter": {
+                  "Return_ExtensionLimit": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "Total_days": [
+                "Succeeded"
+              ]
+            }
+          },
+          "New_suspend_on": {
+            "type": "Compose",
+            "runAfter": {
+              "If_over_limit": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@addDays(body('Get_participant')?['sessionEnd'], triggerBody()?['days'], 'yyyy-MM-dd')"
+          },
+          "New_delete_on": {
+            "type": "Compose",
+            "runAfter": {
+              "New_suspend_on": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@addDays(outputs('New_suspend_on'), 7, 'yyyy-MM-dd')"
+          },
+          "Save_dates": {
+            "type": "Http",
+            "inputs": {
+              "method": "PATCH",
+              "uri": "@{parameters('workerUrl')}/participants/by-user/@{triggerOutputs()?['relativePathParameters']?['userId']}",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "sessionEnd": "@outputs('New_suspend_on')",
+                "deleteOn": "@outputs('New_delete_on')",
+                "extendedDays": "@outputs('Total_days')"
+              }
+            },
+            "runAfter": {
+              "New_delete_on": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Reset_pass": {
+            "type": "Http",
+            "runAfter": {
+              "Save_dates": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "method": "POST",
+              "uri": "@replace(parameters('credentialUrl'), '{userId}', triggerOutputs()?['relativePathParameters']?['userId'])",
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')"
+              },
+              "retryPolicy": {
+                "type": "none"
+              }
+            },
+            "operationOptions": "DisableAsyncPattern",
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Audit_extended": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-extend",
+                "action": "account.extend",
+                "target": "@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                "result": "success",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Reset_pass": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Return_extended": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {
+              "Audit_extended": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "statusCode": 200,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "suspendOn": "@outputs('New_suspend_on')",
+                "deleteOn": "@outputs('New_delete_on')"
+              }
+            }
+          }
+        },
+        "runAfter": {
+          "If_days_invalid": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Handle_failure": {
+        "type": "Scope",
+        "actions": {
+          "Failed_step": {
+            "type": "Compose",
+            "inputs": "@if(equals(actions('Get_participant')?['status'], 'Failed'), 'getParticipant', if(equals(actions('Save_dates')?['status'], 'Failed'), 'saveDates', if(equals(actions('Reset_pass')?['status'], 'Failed'), 'resetPass', 'otherOrTimeout')))",
+            "runAfter": {}
+          },
+          "Queue_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "userId": "@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                "step": "@outputs('Failed_step')",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Failed_step": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Audit_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-extend",
+                "action": "account.extend",
+                "target": "@{triggerOutputs()?['relativePathParameters']?['userId']}",
+                "result": "failed",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Queue_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Return_502": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {
+              "Audit_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "inputs": {
+              "statusCode": 502,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "ExtendFailed",
+                  "message": "@{if(equals(outputs('Failed_step'), 'resetPass'), 'Dates were extended but no new pass was sent. Run a credential reset.', 'Extend did not complete')}",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Mark_run_failed": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "ProvisioningFailed",
+                "message": "Extend failed. Run @{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Return_502": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Extend_account": [
+            "Failed",
+            "TimedOut"
+          ]
+        }
+      }
+    },
+    "outputs": {},
+    "parameters": {
+      "workerUrl": {
+        "type": "String"
+      },
+      "workerKey": {
+        "type": "SecureString"
+      },
+      "credentialUrl": {
+        "type": "SecureString"
+      }
+    },
+    "metadata": {
+      "notes": {}
+    }
+  },
+  "parameters": {
+    "credentialUrl": {
+      "value": "<credential reset trigger URL, containing {userId} - enter in the portal only>"
+    },
+    "workerUrl": {
+      "value": "https://api.gdostem.com.au/<data-api-path>"
+    },
+    "workerKey": {
+      "value": "<shared secret - enter in the portal only, never commit>"
+    }
+  }
+}

@@ -1,0 +1,511 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "triggers": {
+      "Nightly_2am_Brisbane": {
+        "type": "Recurrence",
+        "recurrence": {
+          "frequency": "Day",
+          "interval": 1,
+          "timeZone": "E. Australia Standard Time",
+          "schedule": {
+            "hours": [
+              "2"
+            ],
+            "minutes": [
+              0
+            ]
+          }
+        }
+      }
+    },
+    "actions": {
+      "Init_group_member_ids": {
+        "type": "InitializeVariable",
+        "runAfter": {},
+        "inputs": {
+          "variables": [
+            {
+              "name": "groupMemberIds",
+              "type": "array",
+              "value": []
+            }
+          ]
+        }
+      },
+      "Compare": {
+        "type": "Scope",
+        "actions": {
+          "Get_Flex_users": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "https://graph.microsoft.com/v1.0/users",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              },
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "queries": {
+                "$filter": "companyName eq 'Flex Series'",
+                "$count": "true",
+                "$select": "id,userPrincipalName,accountEnabled",
+                "$top": "999"
+              },
+              "headers": {
+                "ConsistencyLevel": "eventual"
+              }
+            },
+            "runAfter": {},
+            "runtimeConfiguration": {
+              "paginationPolicy": {
+                "minimumItemCount": 5000
+              }
+            }
+          },
+          "Get_records": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "@{parameters('workerUrl')}/participants",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              }
+            },
+            "runAfter": {
+              "Get_Flex_users": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "For_each_cohort_group": {
+            "type": "Foreach",
+            "runAfter": {
+              "Get_records": [
+                "Succeeded"
+              ]
+            },
+            "foreach": "@parameters('cohortIds')",
+            "runtimeConfiguration": {
+              "concurrency": {
+                "repetitions": 1
+              }
+            },
+            "actions": {
+              "Get_group_members": {
+                "type": "Http",
+                "inputs": {
+                  "method": "GET",
+                  "uri": "https://graph.microsoft.com/v1.0/groups/@{parameters('cohortGroupIds')?[items('For_each_cohort_group')]}/members",
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "audience": "https://graph.microsoft.com"
+                  },
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 4,
+                    "interval": "PT5S",
+                    "maximumInterval": "PT20S"
+                  },
+                  "queries": {
+                    "$select": "id",
+                    "$top": "999"
+                  }
+                },
+                "runAfter": {},
+                "runtimeConfiguration": {
+                  "paginationPolicy": {
+                    "minimumItemCount": 5000
+                  }
+                }
+              },
+              "Collect_member_ids": {
+                "type": "Foreach",
+                "foreach": "@body('Get_group_members')?['value']",
+                "runAfter": {
+                  "Get_group_members": [
+                    "Succeeded"
+                  ]
+                },
+                "runtimeConfiguration": {
+                  "concurrency": {
+                    "repetitions": 1
+                  }
+                },
+                "actions": {
+                  "Add_member_id": {
+                    "type": "AppendToArrayVariable",
+                    "runAfter": {},
+                    "inputs": {
+                      "name": "groupMemberIds",
+                      "value": "@items('Collect_member_ids')?['id']"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "Records": {
+            "type": "Query",
+            "runAfter": {
+              "For_each_cohort_group": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "from": "@body('Get_records')?['participants']",
+              "where": "@not(empty(item()?['m365UserId']))"
+            }
+          },
+          "Tenant_ids": {
+            "type": "Select",
+            "runAfter": {
+              "Records": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "from": "@body('Get_Flex_users')?['value']",
+              "select": "@item()?['id']"
+            }
+          },
+          "Enabled_users": {
+            "type": "Query",
+            "runAfter": {
+              "Tenant_ids": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "from": "@body('Get_Flex_users')?['value']",
+              "where": "@equals(item()?['accountEnabled'], true)"
+            }
+          },
+          "Enabled_ids": {
+            "type": "Select",
+            "runAfter": {
+              "Enabled_users": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "from": "@body('Enabled_users')",
+              "select": "@item()?['id']"
+            }
+          },
+          "Recorded_ids": {
+            "type": "Select",
+            "runAfter": {
+              "Enabled_ids": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "from": "@body('Records')",
+              "select": "@item()?['m365UserId']"
+            }
+          },
+          "No_record": {
+            "type": "Query",
+            "runAfter": {
+              "Recorded_ids": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "from": "@body('Get_Flex_users')?['value']",
+              "where": "@not(contains(body('Recorded_ids'), item()?['id']))"
+            }
+          },
+          "Missing_account": {
+            "type": "Query",
+            "runAfter": {
+              "No_record": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "from": "@body('Records')",
+              "where": "@and(not(equals(item()?['status'], 'deleted')), not(contains(body('Tenant_ids'), item()?['m365UserId'])))"
+            }
+          },
+          "Not_deleted": {
+            "type": "Query",
+            "runAfter": {
+              "Missing_account": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "from": "@body('Records')",
+              "where": "@and(equals(item()?['status'], 'deleted'), contains(body('Tenant_ids'), item()?['m365UserId']))"
+            }
+          },
+          "Sign_in_open": {
+            "type": "Query",
+            "runAfter": {
+              "Not_deleted": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "from": "@body('Records')",
+              "where": "@and(or(equals(item()?['status'], 'suspended'), equals(item()?['status'], 'creating'), equals(item()?['status'], 'created')), contains(body('Enabled_ids'), item()?['m365UserId']))"
+            }
+          },
+          "No_cohort_group": {
+            "type": "Query",
+            "runAfter": {
+              "Sign_in_open": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "from": "@body('Records')",
+              "where": "@and(or(equals(item()?['status'], 'created'), equals(item()?['status'], 'active')), contains(body('Tenant_ids'), item()?['m365UserId']), not(contains(variables('groupMemberIds'), item()?['m365UserId'])))"
+            }
+          },
+          "Total_mismatches": {
+            "type": "Compose",
+            "runAfter": {
+              "No_cohort_group": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@add(add(add(add(length(body('No_record')), length(body('Missing_account'))), length(body('Not_deleted'))), length(body('Sign_in_open'))), length(body('No_cohort_group')))"
+          },
+          "Send_report": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/reconcile-report",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "runId": "@{workflow()?['run']?['name']}",
+                "total": "@outputs('Total_mismatches')",
+                "accountsWithoutRecord": "@body('No_record')",
+                "recordsWithoutAccount": "@body('Missing_account')",
+                "deletedButStillPresent": "@body('Not_deleted')",
+                "signInOpenWhenItShouldNotBe": "@body('Sign_in_open')",
+                "notInCohortGroup": "@body('No_cohort_group')"
+              }
+            },
+            "runAfter": {
+              "Total_mismatches": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Audit_reconcile": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-reconcile",
+                "action": "reconcile",
+                "target": "all",
+                "correlationId": "@{workflow()?['run']?['name']}",
+                "mismatches": "@outputs('Total_mismatches')",
+                "result": "@{if(equals(outputs('Total_mismatches'), 0), 'success', 'mismatch')}"
+              }
+            },
+            "runAfter": {
+              "Send_report": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "If_mismatches": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "greater": [
+                    "@outputs('Total_mismatches')",
+                    0
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Mark_run_mismatch": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Failed",
+                  "runError": {
+                    "code": "ProvisioningFailed",
+                    "message": "Reconcile found mismatches. Run @{workflow()?['run']?['name']}"
+                  }
+                },
+                "runAfter": {}
+              }
+            },
+            "runAfter": {
+              "Audit_reconcile": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Init_group_member_ids": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Handle_failure": {
+        "type": "Scope",
+        "runAfter": {
+          "Compare": [
+            "Failed",
+            "TimedOut"
+          ]
+        },
+        "actions": {
+          "Queue_failure": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "step": "reconcile",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {},
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Mark_run_failed": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "ProvisioningFailed",
+                "message": "Reconcile did not finish. Run @{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Queue_failure": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "outputs": {},
+    "parameters": {
+      "workerUrl": {
+        "type": "String"
+      },
+      "workerKey": {
+        "type": "SecureString"
+      },
+      "cohortIds": {
+        "type": "Array"
+      },
+      "cohortGroupIds": {
+        "type": "Object"
+      }
+    },
+    "metadata": {
+      "notes": {}
+    }
+  },
+  "parameters": {
+    "workerUrl": {
+      "value": "https://api.gdostem.com.au/<data-api-path>"
+    },
+    "workerKey": {
+      "value": "<shared secret - enter in the portal only, never commit>"
+    },
+    "cohortIds": {
+      "value": [
+        "2027-01-04",
+        "2027-01-11",
+        "2027-01-18",
+        "2027-01-25"
+      ]
+    },
+    "cohortGroupIds": {
+      "value": {
+        "2027-01-04": "<group id 2027-01-04>",
+        "2027-01-11": "<group id 2027-01-11>",
+        "2027-01-18": "<group id 2027-01-18>",
+        "2027-01-25": "<group id 2027-01-25>"
+      }
+    }
+  }
+}

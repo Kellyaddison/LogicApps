@@ -13,7 +13,8 @@
             "required": [
               "participantId",
               "flexName",
-              "cohortId"
+              "cohortId",
+              "upn"
             ],
             "properties": {
               "participantId": {
@@ -33,6 +34,11 @@
               },
               "ageBand": {
                 "type": "string"
+              },
+              "upn": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 113
               }
             }
           }
@@ -132,6 +138,36 @@
                 "@length(body('Bad_participant_id_characters'))",
                 0
               ]
+            },
+            {
+              "not": {
+                "startsWith": [
+                  "@toLower(triggerBody()?['upn'])",
+                  "@concat(toLower(triggerBody()?['flexName']), '.')"
+                ]
+              }
+            },
+            {
+              "not": {
+                "endsWith": [
+                  "@toLower(triggerBody()?['upn'])",
+                  "@concat('@', toLower(parameters('upnDomain')))"
+                ]
+              }
+            },
+            {
+              "not": {
+                "equals": [
+                  "@length(triggerBody()?['upn'])",
+                  "@add(add(length(triggerBody()?['flexName']), 6), length(parameters('upnDomain')))"
+                ]
+              }
+            },
+            {
+              "greater": [
+                "@length(body('Bad_upn_digits'))",
+                0
+              ]
             }
           ]
         },
@@ -148,7 +184,7 @@
               "body": {
                 "error": {
                   "code": "InvalidInput",
-                  "message": "flexName or participantId has characters that are not allowed",
+                  "message": "flexName, upn or participantId is not valid (upn must be <flexname>.<4 digits>@<upnDomain>)",
                   "correlationId": "@{workflow()?['run']?['name']}"
                 }
               }
@@ -167,7 +203,7 @@
           }
         },
         "runAfter": {
-          "Bad_participant_id_characters": [
+          "Bad_upn_digits": [
             "Succeeded"
           ]
         }
@@ -312,12 +348,12 @@
                 "maximumInterval": "PT20S"
               },
               "queries": {
-                "$filter": "displayName eq '@{triggerBody()?['flexName']}'",
+                "$filter": "displayName eq '@{triggerBody()?['flexName']}' or userPrincipalName eq '@{toLower(triggerBody()?['upn'])}'",
                 "$select": "id"
               }
             },
             "runAfter": {
-              "If_cohort_unknown": [
+              "If_upn_mismatch": [
                 "Succeeded"
               ]
             }
@@ -347,7 +383,7 @@
                   "body": {
                     "error": {
                       "code": "FlexNameTaken",
-                      "message": "That Flex name is already in use",
+                      "message": "That Flex name or username is already in use",
                       "correlationId": "@{workflow()?['run']?['name']}"
                     }
                   }
@@ -378,7 +414,7 @@
                 "Succeeded"
               ]
             },
-            "inputs": "@concat(toLower(triggerBody()?['flexName']), '.', string(rand(100000, 1000000)))"
+            "inputs": "@first(split(toLower(triggerBody()?['upn']), '@'))"
           },
           "UPN": {
             "type": "Compose",
@@ -387,7 +423,7 @@
                 "Succeeded"
               ]
             },
-            "inputs": "@concat(outputs('Mail_nickname'), '@', parameters('upnDomain'))"
+            "inputs": "@toLower(triggerBody()?['upn'])"
           },
           "Create_user": {
             "type": "Http",
@@ -826,6 +862,57 @@
                 "status": "created"
               }
             }
+          },
+          "If_upn_mismatch": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "not": {
+                    "equals": [
+                      "@toLower(coalesce(body('Look_up_participant')?['upn'], ''))",
+                      "@toLower(triggerBody()?['upn'])"
+                    ]
+                  }
+                }
+              ]
+            },
+            "actions": {
+              "Return_upn_mismatch": {
+                "type": "Response",
+                "kind": "Http",
+                "runAfter": {},
+                "inputs": {
+                  "statusCode": 409,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "error": {
+                      "code": "UpnMismatch",
+                      "message": "upn is not the username saved for this participant",
+                      "correlationId": "@{workflow()?['run']?['name']}"
+                    }
+                  }
+                }
+              },
+              "Stop_upn_mismatch": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Cancelled"
+                },
+                "runAfter": {
+                  "Return_upn_mismatch": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "If_cohort_unknown": [
+                "Succeeded"
+              ]
+            }
           }
         },
         "runAfter": {
@@ -965,6 +1052,18 @@
           "Create_account": [
             "Failed",
             "TimedOut"
+          ]
+        }
+      },
+      "Bad_upn_digits": {
+        "type": "Query",
+        "inputs": {
+          "from": "@range(0, 4)",
+          "where": "@not(contains('0123456789', substring(concat(toLower(triggerBody()?['upn']), 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'), add(add(length(triggerBody()?['flexName']), 1), item()), 1)))"
+        },
+        "runAfter": {
+          "Bad_participant_id_characters": [
+            "Succeeded"
           ]
         }
       }

@@ -1101,21 +1101,21 @@
       "value": "<shared secret - enter in the portal only, never commit>"
     },
     "upnDomain": {
-      "value": "eurekaexplorers.onmicrosoft.com"
+      "value": "flex.gdostem.com.au"
     },
     "auId": {
-      "value": "<Flex Students AU object id>"
+      "value": "31ebe4b5-c3b8-48be-957c-5b7e817d75cc"
     },
     "cohortGroupIds": {
       "value": {
-        "2027-01-04": "<group id 2027-01-04>",
-        "2027-01-11": "<group id 2027-01-11>",
-        "2027-01-18": "<group id 2027-01-18>",
-        "2027-01-25": "<group id 2027-01-25>"
+        "2027-01-04": "4a638f64-c361-409f-9427-735809b040e9",
+        "2027-01-11": "d3d78f76-5796-4865-9db3-2f082f860f6f",
+        "2027-01-18": "0510510b-c0ff-4607-81a9-ec056c7bc9b6",
+        "2027-01-25": "c7616861-f788-48ae-92fb-abedaffb7708"
       }
     },
     "policyGroupId": {
-      "value": "<Flex-Students-Policy group object id>"
+      "value": "c74e99dc-0bdf-461d-9535-dc66ff544e69"
     }
   }
 }

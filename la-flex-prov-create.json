@@ -1066,6 +1066,237 @@
             "Succeeded"
           ]
         }
+      },
+      "Send_login_email": {
+        "type": "Scope",
+        "runAfter": {
+          "Create_account": [
+            "Succeeded"
+          ]
+        },
+        "actions": {
+          "Pass_day_start": {
+            "type": "Compose",
+            "runAfter": {},
+            "inputs": "@convertToUtc(concat(addDays(triggerBody()?['cohortId'], -1, 'yyyy-MM-dd'), 'T00:00:00'), parameters('timeZone'), 'yyyy-MM-ddTHH:mm:ssZ')"
+          },
+          "Pass_start": {
+            "type": "Compose",
+            "runAfter": {
+              "Pass_day_start": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@if(less(ticks(outputs('Pass_day_start')), ticks(utcNow())), addMinutes(utcNow(), 1, 'yyyy-MM-ddTHH:mm:ssZ'), outputs('Pass_day_start'))"
+          },
+          "Issue_pass": {
+            "type": "Http",
+            "runAfter": {
+              "Pass_start": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs",
+                  "outputs"
+                ]
+              }
+            },
+            "inputs": {
+              "method": "POST",
+              "uri": "https://graph.microsoft.com/v1.0/users/@{body('Create_user')?['id']}/authentication/temporaryAccessPassMethods",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              },
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "startDateTime": "@outputs('Pass_start')",
+                "lifetimeInMinutes": 11520,
+                "isUsableOnce": false
+              }
+            }
+          },
+          "Email_parent": {
+            "type": "Http",
+            "runAfter": {
+              "Issue_pass": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs",
+                  "outputs"
+                ]
+              }
+            },
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/emails/login-details",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "participantId": "@{triggerBody()?['participantId']}",
+                "upn": "@outputs('UPN')",
+                "temporaryAccessPass": "@body('Issue_pass')?['temporaryAccessPass']"
+              }
+            }
+          },
+          "Audit_emailed": {
+            "type": "Http",
+            "runAfter": {
+              "Email_parent": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            },
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-create",
+                "action": "account.loginEmail",
+                "target": "@{triggerBody()?['participantId']}",
+                "result": "success",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            }
+          }
+        }
+      },
+      "Handle_login_email_failure": {
+        "type": "Scope",
+        "runAfter": {
+          "Send_login_email": [
+            "Failed",
+            "TimedOut"
+          ]
+        },
+        "actions": {
+          "Queue_failure_email": {
+            "type": "Http",
+            "runAfter": {},
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            },
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "participantId": "@{triggerBody()?['participantId']}",
+                "userId": "@{body('Create_user')?['id']}",
+                "step": "@{if(equals(actions('Issue_pass')?['status'], 'Succeeded'), 'create.emailParent', 'create.issuePass')}",
+                "retryable": false,
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            }
+          },
+          "Audit_failure_email": {
+            "type": "Http",
+            "runAfter": {
+              "Queue_failure_email": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            },
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-create",
+                "action": "account.loginEmail",
+                "target": "@{triggerBody()?['participantId']}",
+                "result": "failed",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            }
+          },
+          "Mark_run_failed_email": {
+            "type": "Terminate",
+            "runAfter": {
+              "Audit_failure_email": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "LoginEmailFailed",
+                "message": "Account created but the login email was not sent"
+              }
+            }
+          }
+        }
       }
     },
     "outputs": {},
@@ -1087,6 +1318,10 @@
       },
       "policyGroupId": {
         "type": "String"
+      },
+      "timeZone": {
+        "type": "String",
+        "defaultValue": "E. Australia Standard Time"
       }
     },
     "metadata": {
@@ -1116,6 +1351,9 @@
     },
     "policyGroupId": {
       "value": "c74e99dc-0bdf-461d-9535-dc66ff544e69"
+    },
+    "timeZone": {
+      "value": "E. Australia Standard Time"
     }
   }
 }

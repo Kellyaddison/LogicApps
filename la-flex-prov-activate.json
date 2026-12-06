@@ -355,29 +355,11 @@
           ]
         }
       },
-      "Test_day_start": {
-        "type": "Compose",
-        "inputs": "@convertToUtc(concat(addDays(triggerOutputs()?['relativePathParameters']?['cohortId'], -1, 'yyyy-MM-dd'), 'T00:00:00'), parameters('timeZone'), 'yyyy-MM-ddTHH:mm:ssZ')",
-        "runAfter": {
-          "Failures": [
-            "Succeeded"
-          ]
-        }
-      },
-      "Pass_start": {
-        "type": "Compose",
-        "inputs": "@if(less(ticks(outputs('Test_day_start')), ticks(utcNow())), addMinutes(utcNow(), 1, 'yyyy-MM-ddTHH:mm:ssZ'), outputs('Test_day_start'))",
-        "runAfter": {
-          "Test_day_start": [
-            "Succeeded"
-          ]
-        }
-      },
       "Return_accepted": {
         "type": "Response",
         "kind": "Http",
         "runAfter": {
-          "Pass_start": [
+          "Failures": [
             "Succeeded"
           ]
         },
@@ -437,80 +419,6 @@
                 },
                 "runAfter": {}
               },
-              "Issue_pass": {
-                "type": "Http",
-                "inputs": {
-                  "method": "POST",
-                  "uri": "https://graph.microsoft.com/v1.0/users/@{items('For_each_participant')?['m365UserId']}/authentication/temporaryAccessPassMethods",
-                  "authentication": {
-                    "type": "ManagedServiceIdentity",
-                    "audience": "https://graph.microsoft.com"
-                  },
-                  "retryPolicy": {
-                    "type": "exponential",
-                    "count": 4,
-                    "interval": "PT5S",
-                    "maximumInterval": "PT20S"
-                  },
-                  "headers": {
-                    "Content-Type": "application/json"
-                  },
-                  "body": {
-                    "startDateTime": "@outputs('Pass_start')",
-                    "lifetimeInMinutes": 11520,
-                    "isUsableOnce": false
-                  }
-                },
-                "runAfter": {
-                  "Enable_sign_in": [
-                    "Succeeded"
-                  ]
-                },
-                "runtimeConfiguration": {
-                  "secureData": {
-                    "properties": [
-                      "inputs",
-                      "outputs"
-                    ]
-                  }
-                }
-              },
-              "Email_parent": {
-                "type": "Http",
-                "inputs": {
-                  "method": "POST",
-                  "uri": "@{parameters('workerUrl')}/emails/login-details",
-                  "retryPolicy": {
-                    "type": "exponential",
-                    "count": 4,
-                    "interval": "PT5S",
-                    "maximumInterval": "PT20S"
-                  },
-                  "headers": {
-                    "x-flex-key": "@parameters('workerKey')",
-                    "Content-Type": "application/json"
-                  },
-                  "body": {
-                    "participantId": "@{items('For_each_participant')?['participantId']}",
-                    "upn": "@items('For_each_participant')?['upn']",
-                    "temporaryAccessPass": "@body('Issue_pass')?['temporaryAccessPass']",
-                    "validFrom": "@outputs('Pass_start')"
-                  }
-                },
-                "runAfter": {
-                  "Issue_pass": [
-                    "Succeeded"
-                  ]
-                },
-                "runtimeConfiguration": {
-                  "secureData": {
-                    "properties": [
-                      "inputs",
-                      "outputs"
-                    ]
-                  }
-                }
-              },
               "Mark_active": {
                 "type": "Http",
                 "inputs": {
@@ -531,7 +439,7 @@
                   }
                 },
                 "runAfter": {
-                  "Email_parent": [
+                  "Enable_sign_in": [
                     "Succeeded"
                   ]
                 },
@@ -604,7 +512,7 @@
             "actions": {
               "Failed_step": {
                 "type": "Compose",
-                "inputs": "@if(equals(actions('Enable_sign_in')?['status'], 'Failed'), 'enableSignIn', if(equals(actions('Issue_pass')?['status'], 'Failed'), 'issuePass', if(equals(actions('Email_parent')?['status'], 'Failed'), 'emailParent', if(equals(actions('Mark_active')?['status'], 'Failed'), 'saveStatus', 'auditOrTimeout'))))",
+                "inputs": "@if(equals(actions('Enable_sign_in')?['status'], 'Failed'), 'enableSignIn', if(equals(actions('Mark_active')?['status'], 'Failed'), 'saveStatus', 'auditOrTimeout'))",
                 "runAfter": {}
               },
               "Record_failure": {
@@ -787,9 +695,6 @@
       },
       "cohortIds": {
         "type": "Array"
-      },
-      "timeZone": {
-        "type": "String"
       }
     },
     "metadata": {
@@ -810,9 +715,6 @@
         "2027-01-18",
         "2027-01-25"
       ]
-    },
-    "timeZone": {
-      "value": "E. Australia Standard Time"
     }
   }
 }

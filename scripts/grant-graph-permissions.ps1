@@ -17,8 +17,8 @@ $ErrorActionPreference = "Stop"
 
 # What each workflow calls in Graph, mapped to the smallest permissions that cover it.
 $needs = [ordered]@{
-  "la-flex-prov-create"     = @("User.ReadWrite.All", "AdministrativeUnit.ReadWrite.All", "GroupMember.ReadWrite.All")  # find/create user, add to AU and groups
-  "la-flex-prov-activate"   = @("User.ReadWrite.All", "UserAuthenticationMethod.ReadWrite.All")                         # enable user, issue Temporary Access Pass
+  "la-flex-prov-create"     = @("User.ReadWrite.All", "AdministrativeUnit.ReadWrite.All", "GroupMember.ReadWrite.All", "UserAuthenticationMethod.ReadWrite.All")  # create user, add to AU and groups, issue first Access Pass
+  "la-flex-prov-activate"   = @("User.ReadWrite.All")                                                        # turn sign-in on
   "la-flex-prov-credential" = @("User.Read.All", "UserAuthenticationMethod.ReadWrite.All")                              # replace Temporary Access Pass
   "la-flex-prov-suspend"    = @("User.ReadWrite.All")                                                                   # disable user, revoke sign-in sessions
   "la-flex-prov-delete"     = @("User.Read.All", "User.DeleteRestore.All")                                              # delete user, then remove from recycle bin

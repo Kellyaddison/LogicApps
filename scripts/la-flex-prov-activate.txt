@@ -1,0 +1,720 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "triggers": {
+      "manual": {
+        "type": "Request",
+        "kind": "Http",
+        "inputs": {
+          "method": "POST",
+          "relativePath": "{cohortId}"
+        },
+        "runtimeConfiguration": {
+          "secureData": {
+            "properties": [
+              "outputs"
+            ]
+          }
+        }
+      }
+    },
+    "actions": {
+      "Check_shared_key": {
+        "type": "If",
+        "expression": {
+          "and": [
+            {
+              "equals": [
+                "@equals(triggerOutputs()?['headers']?['x-flex-key'], parameters('workerKey'))",
+                false
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_401": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 401,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "Unauthorised",
+                  "message": "Missing or invalid key",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_unauthorised": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_401": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {}
+      },
+      "If_cohort_unknown": {
+        "type": "If",
+        "expression": {
+          "and": [
+            {
+              "equals": [
+                "@contains(parameters('cohortIds'), triggerOutputs()?['relativePathParameters']?['cohortId'])",
+                false
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Return_unknown_cohort": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {},
+            "inputs": {
+              "statusCode": 400,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "UnknownCohort",
+                  "message": "This cohortId is not configured",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Stop_unknown_cohort": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Cancelled"
+            },
+            "runAfter": {
+              "Return_unknown_cohort": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Check_shared_key": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Prepare": {
+        "type": "Scope",
+        "runAfter": {
+          "If_cohort_unknown": [
+            "Succeeded"
+          ]
+        },
+        "actions": {
+          "Get_participants": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "@{parameters('workerUrl')}/cohorts/@{triggerOutputs()?['relativePathParameters']?['cohortId']}/participants",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              }
+            },
+            "runAfter": {},
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Ready_to_activate": {
+            "type": "Query",
+            "inputs": {
+              "from": "@body('Get_participants')?['participants']",
+              "where": "@equals(item()?['status'], 'created')"
+            },
+            "runAfter": {
+              "Get_participants": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Already_active": {
+            "type": "Query",
+            "inputs": {
+              "from": "@body('Get_participants')?['participants']",
+              "where": "@equals(item()?['status'], 'active')"
+            },
+            "runAfter": {
+              "Ready_to_activate": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Not_ready": {
+            "type": "Query",
+            "inputs": {
+              "from": "@body('Get_participants')?['participants']",
+              "where": "@and(not(equals(item()?['status'], 'created')), not(equals(item()?['status'], 'active')))"
+            },
+            "runAfter": {
+              "Already_active": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Not_ready_failures": {
+            "type": "Select",
+            "runAfter": {
+              "Not_ready": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "from": "@body('Not_ready')",
+              "select": {
+                "participantId": "@item()?['participantId']",
+                "step": "notReady",
+                "status": "@item()?['status']"
+              }
+            }
+          }
+        }
+      },
+      "Handle_prepare_failure": {
+        "type": "Scope",
+        "runAfter": {
+          "Prepare": [
+            "Failed",
+            "TimedOut"
+          ]
+        },
+        "actions": {
+          "Queue_failure_prepare": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/provisioning-failures",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "cohortId": "@{triggerOutputs()?['relativePathParameters']?['cohortId']}",
+                "step": "getParticipants",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {},
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Audit_failure_prepare": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-activate",
+                "action": "cohort.activate",
+                "target": "@{triggerOutputs()?['relativePathParameters']?['cohortId']}",
+                "result": "failed",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Queue_failure_prepare": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Return_502": {
+            "type": "Response",
+            "kind": "Http",
+            "runAfter": {
+              "Audit_failure_prepare": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "inputs": {
+              "statusCode": 502,
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "error": {
+                  "code": "ActivationFailed",
+                  "message": "Could not read the cohort",
+                  "correlationId": "@{workflow()?['run']?['name']}"
+                }
+              }
+            }
+          },
+          "Mark_run_failed_prepare": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "ProvisioningFailed",
+                "message": "Could not read the cohort. Run @{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {
+              "Return_502": [
+                "Succeeded",
+                "Failed",
+                "TimedOut"
+              ]
+            }
+          }
+        }
+      },
+      "Activated": {
+        "type": "InitializeVariable",
+        "runAfter": {
+          "Prepare": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "variables": [
+            {
+              "name": "activated",
+              "type": "array",
+              "value": []
+            }
+          ]
+        }
+      },
+      "Failures": {
+        "type": "InitializeVariable",
+        "runAfter": {
+          "Activated": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "variables": [
+            {
+              "name": "failures",
+              "type": "array",
+              "value": "@body('Not_ready_failures')"
+            }
+          ]
+        }
+      },
+      "Return_accepted": {
+        "type": "Response",
+        "kind": "Http",
+        "runAfter": {
+          "Failures": [
+            "Succeeded"
+          ]
+        },
+        "inputs": {
+          "statusCode": 202,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "runId": "@{workflow()?['run']?['name']}",
+            "cohortId": "@{triggerOutputs()?['relativePathParameters']?['cohortId']}",
+            "toActivate": "@length(body('Ready_to_activate'))",
+            "alreadyActive": "@length(body('Already_active'))",
+            "notReady": "@length(body('Not_ready'))"
+          }
+        }
+      },
+      "For_each_participant": {
+        "type": "Foreach",
+        "foreach": "@body('Ready_to_activate')",
+        "runAfter": {
+          "Return_accepted": [
+            "Succeeded"
+          ]
+        },
+        "runtimeConfiguration": {
+          "concurrency": {
+            "repetitions": 4
+          }
+        },
+        "actions": {
+          "Activate_one": {
+            "type": "Scope",
+            "runAfter": {},
+            "actions": {
+              "Enable_sign_in": {
+                "type": "Http",
+                "inputs": {
+                  "method": "PATCH",
+                  "uri": "https://graph.microsoft.com/v1.0/users/@{items('For_each_participant')?['m365UserId']}",
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "audience": "https://graph.microsoft.com"
+                  },
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 4,
+                    "interval": "PT5S",
+                    "maximumInterval": "PT20S"
+                  },
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "accountEnabled": true
+                  }
+                },
+                "runAfter": {}
+              },
+              "Mark_active": {
+                "type": "Http",
+                "inputs": {
+                  "method": "PATCH",
+                  "uri": "@{parameters('workerUrl')}/participants/@{items('For_each_participant')?['participantId']}",
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 4,
+                    "interval": "PT5S",
+                    "maximumInterval": "PT20S"
+                  },
+                  "headers": {
+                    "x-flex-key": "@parameters('workerKey')",
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "status": "active"
+                  }
+                },
+                "runAfter": {
+                  "Enable_sign_in": [
+                    "Succeeded"
+                  ]
+                },
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": [
+                      "inputs"
+                    ]
+                  }
+                }
+              },
+              "Audit_activated": {
+                "type": "Http",
+                "inputs": {
+                  "method": "POST",
+                  "uri": "@{parameters('workerUrl')}/audit",
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 4,
+                    "interval": "PT5S",
+                    "maximumInterval": "PT20S"
+                  },
+                  "headers": {
+                    "x-flex-key": "@parameters('workerKey')",
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "actor": "la-flex-prov-activate",
+                    "action": "account.activate",
+                    "target": "@{items('For_each_participant')?['participantId']}",
+                    "result": "success",
+                    "correlationId": "@{workflow()?['run']?['name']}"
+                  }
+                },
+                "runAfter": {
+                  "Mark_active": [
+                    "Succeeded"
+                  ]
+                },
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": [
+                      "inputs"
+                    ]
+                  }
+                }
+              },
+              "Record_activated": {
+                "type": "AppendToArrayVariable",
+                "runAfter": {
+                  "Audit_activated": [
+                    "Succeeded"
+                  ]
+                },
+                "inputs": {
+                  "name": "activated",
+                  "value": "@{items('For_each_participant')?['participantId']}"
+                }
+              }
+            }
+          },
+          "Handle_one_failure": {
+            "type": "Scope",
+            "runAfter": {
+              "Activate_one": [
+                "Failed",
+                "TimedOut"
+              ]
+            },
+            "actions": {
+              "Failed_step": {
+                "type": "Compose",
+                "inputs": "@if(equals(actions('Enable_sign_in')?['status'], 'Failed'), 'enableSignIn', if(equals(actions('Mark_active')?['status'], 'Failed'), 'saveStatus', 'auditOrTimeout'))",
+                "runAfter": {}
+              },
+              "Record_failure": {
+                "type": "AppendToArrayVariable",
+                "runAfter": {
+                  "Failed_step": [
+                    "Succeeded"
+                  ]
+                },
+                "inputs": {
+                  "name": "failures",
+                  "value": {
+                    "participantId": "@{items('For_each_participant')?['participantId']}",
+                    "step": "@outputs('Failed_step')"
+                  }
+                }
+              },
+              "Queue_failure": {
+                "type": "Http",
+                "inputs": {
+                  "method": "POST",
+                  "uri": "@{parameters('workerUrl')}/provisioning-failures",
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 4,
+                    "interval": "PT5S",
+                    "maximumInterval": "PT20S"
+                  },
+                  "headers": {
+                    "x-flex-key": "@parameters('workerKey')",
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "participantId": "@{items('For_each_participant')?['participantId']}",
+                    "userId": "@{items('For_each_participant')?['m365UserId']}",
+                    "step": "@outputs('Failed_step')",
+                    "correlationId": "@{workflow()?['run']?['name']}"
+                  }
+                },
+                "runAfter": {
+                  "Record_failure": [
+                    "Succeeded"
+                  ]
+                },
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": [
+                      "inputs"
+                    ]
+                  }
+                }
+              },
+              "Audit_failure": {
+                "type": "Http",
+                "inputs": {
+                  "method": "POST",
+                  "uri": "@{parameters('workerUrl')}/audit",
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 4,
+                    "interval": "PT5S",
+                    "maximumInterval": "PT20S"
+                  },
+                  "headers": {
+                    "x-flex-key": "@parameters('workerKey')",
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "actor": "la-flex-prov-activate",
+                    "action": "account.activate",
+                    "target": "@{items('For_each_participant')?['participantId']}",
+                    "result": "failed",
+                    "correlationId": "@{workflow()?['run']?['name']}"
+                  }
+                },
+                "runAfter": {
+                  "Queue_failure": [
+                    "Succeeded",
+                    "Failed",
+                    "TimedOut"
+                  ]
+                },
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": [
+                      "inputs"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "Report_results": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "@{parameters('workerUrl')}/cohorts/@{triggerOutputs()?['relativePathParameters']?['cohortId']}/activation-result",
+          "retryPolicy": {
+            "type": "exponential",
+            "count": 4,
+            "interval": "PT5S",
+            "maximumInterval": "PT20S"
+          },
+          "headers": {
+            "x-flex-key": "@parameters('workerKey')",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "runId": "@{workflow()?['run']?['name']}",
+            "activated": "@length(variables('activated'))",
+            "failed": "@length(variables('failures'))",
+            "alreadyActive": "@length(body('Already_active'))",
+            "failures": "@variables('failures')"
+          }
+        },
+        "runAfter": {
+          "For_each_participant": [
+            "Succeeded",
+            "Failed",
+            "TimedOut"
+          ]
+        },
+        "runtimeConfiguration": {
+          "secureData": {
+            "properties": [
+              "inputs"
+            ]
+          }
+        }
+      },
+      "If_any_failures": {
+        "type": "If",
+        "expression": {
+          "or": [
+            {
+              "greater": [
+                "@length(variables('failures'))",
+                0
+              ]
+            },
+            {
+              "equals": [
+                "@equals(actions('Report_results')?['status'], 'Succeeded')",
+                false
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Mark_run_failed": {
+            "type": "Terminate",
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "ProvisioningFailed",
+                "message": "Some accounts were not activated. Run @{workflow()?['run']?['name']}"
+              }
+            },
+            "runAfter": {}
+          }
+        },
+        "runAfter": {
+          "Report_results": [
+            "Succeeded",
+            "Failed",
+            "TimedOut"
+          ]
+        }
+      }
+    },
+    "outputs": {},
+    "parameters": {
+      "workerUrl": {
+        "type": "String"
+      },
+      "workerKey": {
+        "type": "SecureString"
+      },
+      "cohortIds": {
+        "type": "Array"
+      }
+    },
+    "metadata": {
+      "notes": {}
+    }
+  },
+  "parameters": {
+    "workerUrl": {
+      "value": "https://api.gdostem.com.au/data"
+    },
+    "workerKey": {
+      "value": "<shared secret - enter in the portal only, never commit>"
+    },
+    "cohortIds": {
+      "value": [
+        "2027-01-04",
+        "2027-01-11",
+        "2027-01-18",
+        "2027-01-25"
+      ]
+    }
+  }
+}

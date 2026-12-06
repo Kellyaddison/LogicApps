@@ -395,10 +395,10 @@
             "type": "Scope",
             "runAfter": {},
             "actions": {
-              "Enable_sign_in": {
+              "Get_user": {
                 "type": "Http",
                 "inputs": {
-                  "method": "PATCH",
+                  "method": "GET",
                   "uri": "https://graph.microsoft.com/v1.0/users/@{items('For_each_participant')?['m365UserId']}",
                   "authentication": {
                     "type": "ManagedServiceIdentity",
@@ -410,93 +410,223 @@
                     "interval": "PT5S",
                     "maximumInterval": "PT20S"
                   },
-                  "headers": {
-                    "Content-Type": "application/json"
-                  },
-                  "body": {
-                    "accountEnabled": true
+                  "queries": {
+                    "$select": "id,companyName"
                   }
                 },
                 "runAfter": {}
               },
-              "Mark_active": {
-                "type": "Http",
-                "inputs": {
-                  "method": "PATCH",
-                  "uri": "@{parameters('workerUrl')}/participants/@{items('For_each_participant')?['participantId']}",
-                  "retryPolicy": {
-                    "type": "exponential",
-                    "count": 4,
-                    "interval": "PT5S",
-                    "maximumInterval": "PT20S"
+              "If_Flex_account": {
+                "type": "If",
+                "expression": {
+                  "and": [
+                    {
+                      "equals": [
+                        "@body('Get_user')?['companyName']",
+                        "Flex Series"
+                      ]
+                    }
+                  ]
+                },
+                "actions": {
+                  "Enable_sign_in": {
+                    "type": "Http",
+                    "inputs": {
+                      "method": "PATCH",
+                      "uri": "https://graph.microsoft.com/v1.0/users/@{items('For_each_participant')?['m365UserId']}",
+                      "authentication": {
+                        "type": "ManagedServiceIdentity",
+                        "audience": "https://graph.microsoft.com"
+                      },
+                      "retryPolicy": {
+                        "type": "exponential",
+                        "count": 4,
+                        "interval": "PT5S",
+                        "maximumInterval": "PT20S"
+                      },
+                      "headers": {
+                        "Content-Type": "application/json"
+                      },
+                      "body": {
+                        "accountEnabled": true
+                      }
+                    },
+                    "runAfter": {}
                   },
-                  "headers": {
-                    "x-flex-key": "@parameters('workerKey')",
-                    "Content-Type": "application/json"
+                  "Mark_active": {
+                    "type": "Http",
+                    "inputs": {
+                      "method": "PATCH",
+                      "uri": "@{parameters('workerUrl')}/participants/@{items('For_each_participant')?['participantId']}",
+                      "retryPolicy": {
+                        "type": "exponential",
+                        "count": 4,
+                        "interval": "PT5S",
+                        "maximumInterval": "PT20S"
+                      },
+                      "headers": {
+                        "x-flex-key": "@parameters('workerKey')",
+                        "Content-Type": "application/json"
+                      },
+                      "body": {
+                        "status": "active"
+                      }
+                    },
+                    "runAfter": {
+                      "Enable_sign_in": [
+                        "Succeeded"
+                      ]
+                    },
+                    "runtimeConfiguration": {
+                      "secureData": {
+                        "properties": [
+                          "inputs"
+                        ]
+                      }
+                    }
                   },
-                  "body": {
-                    "status": "active"
+                  "Audit_activated": {
+                    "type": "Http",
+                    "inputs": {
+                      "method": "POST",
+                      "uri": "@{parameters('workerUrl')}/audit",
+                      "retryPolicy": {
+                        "type": "exponential",
+                        "count": 4,
+                        "interval": "PT5S",
+                        "maximumInterval": "PT20S"
+                      },
+                      "headers": {
+                        "x-flex-key": "@parameters('workerKey')",
+                        "Content-Type": "application/json"
+                      },
+                      "body": {
+                        "actor": "la-flex-prov-activate",
+                        "action": "account.activate",
+                        "target": "@{items('For_each_participant')?['participantId']}",
+                        "result": "success",
+                        "correlationId": "@{workflow()?['run']?['name']}"
+                      }
+                    },
+                    "runAfter": {
+                      "Mark_active": [
+                        "Succeeded"
+                      ]
+                    },
+                    "runtimeConfiguration": {
+                      "secureData": {
+                        "properties": [
+                          "inputs"
+                        ]
+                      }
+                    }
+                  },
+                  "Record_activated": {
+                    "type": "AppendToArrayVariable",
+                    "runAfter": {
+                      "Audit_activated": [
+                        "Succeeded"
+                      ]
+                    },
+                    "inputs": {
+                      "name": "activated",
+                      "value": "@{items('For_each_participant')?['participantId']}"
+                    }
+                  }
+                },
+                "else": {
+                  "actions": {
+                    "Record_not_flex": {
+                      "type": "AppendToArrayVariable",
+                      "runAfter": {},
+                      "inputs": {
+                        "name": "failures",
+                        "value": {
+                          "participantId": "@{items('For_each_participant')?['participantId']}",
+                          "step": "notAFlexAccount"
+                        }
+                      }
+                    },
+                    "Queue_not_flex": {
+                      "type": "Http",
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "@{parameters('workerUrl')}/provisioning-failures",
+                        "retryPolicy": {
+                          "type": "exponential",
+                          "count": 4,
+                          "interval": "PT5S",
+                          "maximumInterval": "PT20S"
+                        },
+                        "headers": {
+                          "x-flex-key": "@parameters('workerKey')",
+                          "Content-Type": "application/json"
+                        },
+                        "body": {
+                          "participantId": "@{items('For_each_participant')?['participantId']}",
+                          "userId": "@{items('For_each_participant')?['m365UserId']}",
+                          "step": "notAFlexAccount",
+                          "correlationId": "@{workflow()?['run']?['name']}"
+                        }
+                      },
+                      "runAfter": {
+                        "Record_not_flex": [
+                          "Succeeded"
+                        ]
+                      },
+                      "runtimeConfiguration": {
+                        "secureData": {
+                          "properties": [
+                            "inputs"
+                          ]
+                        }
+                      }
+                    },
+                    "Audit_not_flex": {
+                      "type": "Http",
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "@{parameters('workerUrl')}/audit",
+                        "retryPolicy": {
+                          "type": "exponential",
+                          "count": 4,
+                          "interval": "PT5S",
+                          "maximumInterval": "PT20S"
+                        },
+                        "headers": {
+                          "x-flex-key": "@parameters('workerKey')",
+                          "Content-Type": "application/json"
+                        },
+                        "body": {
+                          "actor": "la-flex-prov-activate",
+                          "action": "account.activate",
+                          "target": "@{items('For_each_participant')?['participantId']}",
+                          "result": "refused",
+                          "correlationId": "@{workflow()?['run']?['name']}",
+                          "reason": "notAFlexAccount"
+                        }
+                      },
+                      "runAfter": {
+                        "Queue_not_flex": [
+                          "Succeeded",
+                          "Failed",
+                          "TimedOut"
+                        ]
+                      },
+                      "runtimeConfiguration": {
+                        "secureData": {
+                          "properties": [
+                            "inputs"
+                          ]
+                        }
+                      }
+                    }
                   }
                 },
                 "runAfter": {
-                  "Enable_sign_in": [
+                  "Get_user": [
                     "Succeeded"
                   ]
-                },
-                "runtimeConfiguration": {
-                  "secureData": {
-                    "properties": [
-                      "inputs"
-                    ]
-                  }
-                }
-              },
-              "Audit_activated": {
-                "type": "Http",
-                "inputs": {
-                  "method": "POST",
-                  "uri": "@{parameters('workerUrl')}/audit",
-                  "retryPolicy": {
-                    "type": "exponential",
-                    "count": 4,
-                    "interval": "PT5S",
-                    "maximumInterval": "PT20S"
-                  },
-                  "headers": {
-                    "x-flex-key": "@parameters('workerKey')",
-                    "Content-Type": "application/json"
-                  },
-                  "body": {
-                    "actor": "la-flex-prov-activate",
-                    "action": "account.activate",
-                    "target": "@{items('For_each_participant')?['participantId']}",
-                    "result": "success",
-                    "correlationId": "@{workflow()?['run']?['name']}"
-                  }
-                },
-                "runAfter": {
-                  "Mark_active": [
-                    "Succeeded"
-                  ]
-                },
-                "runtimeConfiguration": {
-                  "secureData": {
-                    "properties": [
-                      "inputs"
-                    ]
-                  }
-                }
-              },
-              "Record_activated": {
-                "type": "AppendToArrayVariable",
-                "runAfter": {
-                  "Audit_activated": [
-                    "Succeeded"
-                  ]
-                },
-                "inputs": {
-                  "name": "activated",
-                  "value": "@{items('For_each_participant')?['participantId']}"
                 }
               }
             }
@@ -512,7 +642,7 @@
             "actions": {
               "Failed_step": {
                 "type": "Compose",
-                "inputs": "@if(equals(actions('Enable_sign_in')?['status'], 'Failed'), 'enableSignIn', if(equals(actions('Mark_active')?['status'], 'Failed'), 'saveStatus', 'auditOrTimeout'))",
+                "inputs": "@if(equals(actions('Get_user')?['status'], 'Failed'), 'getUser', if(equals(actions('Enable_sign_in')?['status'], 'Failed'), 'enableSignIn', if(equals(actions('Mark_active')?['status'], 'Failed'), 'saveStatus', 'auditOrTimeout')))",
                 "runAfter": {}
               },
               "Record_failure": {

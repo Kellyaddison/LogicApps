@@ -50,9 +50,20 @@ The same as step 3, with **la-flex-prov-create** in both places.
 
 This makes a new pass for the test account CuriousCreator (test-001) and emails it to that account's address. Any earlier pass for it stops working.
 
+First check the shared key. This makes no pass and sends no email, because `test-001` isn't a real account ID:
+
 ```powershell
 $key = Read-Host "Admin key"
-Invoke-WebRequest -UseBasicParsing -Method POST -Headers @{ "x-api-key" = $key } -Uri "https://api.gdostem.com.au/v1/provisioning/accounts/test-001/credential"
+curl.exe -s -X POST -H "x-api-key: $key" https://api.gdostem.com.au/v1/provisioning/accounts/test-001/credential
+```
+
+- `InvalidUserId`: the shared key is right. Carry on.
+- `Unauthorised`: look at the Logic App's **Runs history**. A new run there means its shared key is missing or wrong; no new run means the admin key was typed wrongly.
+
+Then make the pass, using the account's Entra object ID:
+
+```powershell
+curl.exe -s -w " %{http_code}" -X POST -H "x-api-key: $key" https://api.gdostem.com.au/v1/provisioning/accounts/ad30cbfb-253e-49e2-930b-fdfd21ccba5d/credential
 ```
 
 It worked if the answer is **202** and the email arrives. Sign in at https://eventhub.gdostem.com.au with the new pass.

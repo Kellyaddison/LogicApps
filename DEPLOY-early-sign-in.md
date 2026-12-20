@@ -16,7 +16,8 @@ cd "$HOME\Downloads\LogicApps"
    - Maximum lifetime: **30 days** (43,200 minutes)
    - Minimum lifetime: 1 hour or less
    - One-time use: **No** (the girls use the same pass all week)
-3. Select **Update**, then **Save**.
+3. Select **Update**, then **Save** on the page behind it. Update alone saves nothing, even though the page shows the new value.
+4. Refresh the page and check it still says 30 days.
 
 ## 2. Entra: let the credential Logic App turn sign-in on
 
@@ -72,7 +73,7 @@ If it fails, open the Logic App > **Runs history** > the newest run, and look fo
 
 | Red step | Likely cause |
 |---|---|
-| Issue_pass | The pass policy in step 1 |
+| Issue_pass | The pass policy in step 1 wasn't saved. `scripts\check-pass.ps1` shows Entra's reason |
 | Enable_sign_in | The permission in step 2 is missing, or hasn't started working yet |
 | Get_participant, Mark_active or Audit_reset | The shared key |
 

@@ -1,0 +1,250 @@
+{
+  "Send_login_email": {
+    "type": "Scope",
+    "runAfter": {
+      "Create_account": [
+        "Succeeded"
+      ]
+    },
+    "actions": {
+      "Pass_end": {
+        "type": "Compose",
+        "runAfter": {},
+        "description": "Midnight (Brisbane) at the end of her week's Sunday: her pass works from issue until then.",
+        "inputs": "@convertToUtc(concat(addDays(triggerBody()?['cohortId'], 7, 'yyyy-MM-dd'), 'T00:00:00'), parameters('timeZone'), 'yyyy-MM-ddTHH:mm:ssZ')"
+      },
+      "Pass_minutes": {
+        "type": "Compose",
+        "runAfter": {
+          "Pass_end": [
+            "Succeeded"
+          ]
+        },
+        "description": "From now until her week ends; Entra allows 60 minutes to 30 days (43200).",
+        "inputs": "@max(60, min(43200, div(sub(ticks(outputs('Pass_end')), ticks(utcNow())), 600000000)))"
+      },
+      "If_pass_within_30_days": {
+        "type": "If",
+        "runAfter": {
+          "Pass_minutes": [
+            "Succeeded"
+          ]
+        },
+        "description": "A pass lasts 30 days at most and starts on issue, so it is issued only if her week ends within 30 days. Later passes and their login email come from the Worker's daily job, 23 days before her week.",
+        "expression": {
+          "and": [
+            {
+              "lessOrEquals": [
+                "@ticks(outputs('Pass_end'))",
+                "@ticks(addMinutes(utcNow(), 43200))"
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Issue_pass": {
+            "type": "Http",
+            "runAfter": {},
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs",
+                  "outputs"
+                ]
+              }
+            },
+            "inputs": {
+              "method": "POST",
+              "uri": "https://graph.microsoft.com/v1.0/users/@{body('Create_user')?['id']}/authentication/temporaryAccessPassMethods",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              },
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "lifetimeInMinutes": "@outputs('Pass_minutes')",
+                "isUsableOnce": false
+              }
+            }
+          },
+          "Enable_sign_in": {
+            "type": "Http",
+            "runAfter": {
+              "Issue_pass": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "method": "PATCH",
+              "uri": "https://graph.microsoft.com/v1.0/users/@{body('Create_user')?['id']}",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              },
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "accountEnabled": true
+              }
+            }
+          },
+          "Mark_active": {
+            "type": "Http",
+            "runAfter": {
+              "Enable_sign_in": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "method": "PATCH",
+              "uri": "@{parameters('workerUrl')}/participants/@{triggerBody()?['participantId']}",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "status": "active"
+              }
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Email_parent": {
+            "type": "Http",
+            "runAfter": {
+              "Mark_active": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs",
+                  "outputs"
+                ]
+              }
+            },
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/emails/login-details",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "participantId": "@{triggerBody()?['participantId']}",
+                "upn": "@outputs('UPN')",
+                "temporaryAccessPass": "@body('Issue_pass')?['temporaryAccessPass']"
+              }
+            }
+          },
+          "Audit_emailed": {
+            "type": "Http",
+            "runAfter": {
+              "Email_parent": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            },
+            "inputs": {
+              "method": "POST",
+              "uri": "@{parameters('workerUrl')}/audit",
+              "retryPolicy": {
+                "type": "exponential",
+                "count": 4,
+                "interval": "PT5S",
+                "maximumInterval": "PT20S"
+              },
+              "headers": {
+                "x-flex-key": "@parameters('workerKey')",
+                "Content-Type": "application/json"
+              },
+              "body": {
+                "actor": "la-flex-prov-create",
+                "action": "account.loginEmail",
+                "target": "@{triggerBody()?['participantId']}",
+                "result": "success",
+                "correlationId": "@{workflow()?['run']?['name']}"
+              }
+            }
+          }
+        },
+        "else": {
+          "actions": {
+            "Audit_pass_deferred": {
+              "type": "Http",
+              "runAfter": {},
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": [
+                    "inputs"
+                  ]
+                }
+              },
+              "inputs": {
+                "method": "POST",
+                "uri": "@{parameters('workerUrl')}/audit",
+                "retryPolicy": {
+                  "type": "exponential",
+                  "count": 4,
+                  "interval": "PT5S",
+                  "maximumInterval": "PT20S"
+                },
+                "headers": {
+                  "x-flex-key": "@parameters('workerKey')",
+                  "Content-Type": "application/json"
+                },
+                "body": {
+                  "actor": "la-flex-prov-create",
+                  "action": "account.loginEmail",
+                  "target": "@{triggerBody()?['participantId']}",
+                  "result": "deferred",
+                  "correlationId": "@{workflow()?['run']?['name']}",
+                  "passStart": "@{outputs('Pass_start')}"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

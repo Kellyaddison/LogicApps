@@ -1306,7 +1306,7 @@
                       "target": "@{triggerBody()?['participantId']}",
                       "result": "deferred",
                       "correlationId": "@{workflow()?['run']?['name']}",
-                      "passStart": "@{outputs('Pass_start')}"
+                      "passEnd": "@{outputs('Pass_end')}"
                     }
                   }
                 }
